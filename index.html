@@ -47,6 +47,7 @@
   <button id="play">Écouter</button>
   <button id="pause">Pause</button>
   <button id="rec">● Enregistrer mon jeu</button>
+  <button id="recPause" hidden>❚❚ Pause enregistrement</button>
   <span id="midiStatus" class="ko">Aucun clavier détecté</span>
   <button id="view">Mode Tuiles</button>
 </div>
@@ -71,7 +72,8 @@
   <div class="row">Détail des MP3 <select id="detail"><option value="1">Simple</option><option value="2" selected>Normal</option><option value="3">Tout</option></select></div>
   <details><summary>Réglage des chansons (une seule fois)</summary>
   <p>Colle ta clé gratuite MVSEP (compte sur mvsep.com, page « user-api »). Tes chansons sont envoyées à ce service.</p>
-  <input type="text" id="token" placeholder="Clé MVSEP" autocapitalize="off" autocorrect="off"></details>
+  <input type="text" id="token" placeholder="Clé MVSEP" autocapitalize="off" autocorrect="off">
+  <input type="text" id="relay" placeholder="Adresse du relais (https://….workers.dev)" autocapitalize="off" autocorrect="off"></details>
   <div id="list"></div><form method="dialog"><button>Fermer</button></form>
 </dialog>
 <dialog id="setBox">
@@ -450,26 +452,35 @@ $('midiInput').onchange = async ev => {
   if (!file) return;
   $('libBox').close();
   try {
-    const lib = await import('https://cdn.jsdelivr.net/npm/@tonejs/midi@2.0.28/+esm');
-    const Midi = lib.Midi || lib.default.Midi;
-    const midi = new Midi(await file.arrayBuffer());
-    const found = midi.tracks.flatMap(t => t.notes).map(n => ({ midi: n.midi, start: n.time, len: n.duration, vel: Math.round(n.velocity * 127) }))
-      .filter(n => n.midi >= 21 && n.midi <= 108).sort((a, b) => a.start - b.start);
-    if (!found.length) throw new Error('aucune note dans ce fichier');
-    const exact = found.map(n => [n.midi, +n.start.toFixed(3), +n.len.toFixed(3), n.vel, +n.len.toFixed(3)]);
-    silence(); orig = null; if ($('inst').value === 'mp3') $('inst').value = 'grand/concert';
-    await show(toXml(found).replace('?>', '?><!--jeu:' + JSON.stringify(exact) + '-->'), file.name.replace(/\.[^.]+$/, ''));
-    say(`${title} : ${found.length} notes importées.`);
+    await loadMidi(await file.arrayBuffer(), file.name.replace(/\.[^.]+$/, ''));
   } catch (e) { say('Erreur MIDI : ' + e.message); }
   ev.target.value = '';
 };
+function freshAudio() {
+  silence(); Object.keys(voices).forEach(stopNote);
+  audio?.close(); master = null;
+  for (const k in rooms) delete rooms[k];
+  if (navigator.audioSession) navigator.audioSession.type = 'playback';
+  audio = new (window.AudioContext || window.webkitAudioContext)();
+  audio.resume();
+}
+async function loadMidi(buffer, name) {
+  const lib = await import('https://cdn.jsdelivr.net/npm/@tonejs/midi@2.0.28/+esm');
+  const Midi = lib.Midi || lib.default.Midi;
+  const found = new Midi(buffer).tracks.flatMap(t => t.notes).map(n => ({ midi: n.midi, start: n.time, len: n.duration, vel: Math.round(n.velocity * 127) }))
+    .filter(n => n.midi >= 21 && n.midi <= 108).sort((a, b) => a.start - b.start);
+  if (!found.length) throw new Error('aucune note dans ce fichier');
+  const exact = found.map(n => [n.midi, +n.start.toFixed(3), +n.len.toFixed(3), n.vel, +n.len.toFixed(3)]);
+  silence(); orig = null; if ($('inst').value === 'mp3') $('inst').value = 'grand/concert';
+  await show(toXml(found).replace('?>', '?><!--jeu:' + JSON.stringify(exact) + '-->'), name);
+  say(`${title} : ${found.length} notes importées.`);
+}
 function silence() { orig?.pause(); playing.forEach(s => s.stop()); playing.clear(); }
 $('play').onclick = async () => {
   if (run === 'listen') { silence(); return restart(); }
   if (!song.length) return say('Ouvre d’abord un morceau.');
   if (navigator.audioSession) navigator.audioSession.type = 'playback';
-  audio ||= new (window.AudioContext || window.webkitAudioContext)();
-  audio.resume(); silence(); reset();
+  freshAudio(); reset();
   if ($('inst').value === 'mp3') {
     if (!orig) return say('Joins d’abord le MP3 dans ♫ Morceaux.');
     orig.currentTime = 0; orig.playbackRate = speed(); now = 0;
@@ -541,21 +552,36 @@ $('library').onclick = () => { list(); $('libBox').showModal(); };
 // ---------- Clavier MIDI ----------
 function midiText(text, ok) { $('midiStatus').textContent = text; $('midiStatus').className = ok ? 'ok' : 'ko'; }
 let rec = null;
+// Horloge de l'enregistrement : les pauses ne comptent pas
+const recTime = () => (rec.pausedAt || performance.now() / 1000) - rec.skipped;
+$('recPause').onclick = () => {
+  if (rec.pausedAt) {
+    rec.skipped += performance.now() / 1000 - rec.pausedAt; rec.pausedAt = 0;
+    $('recPause').textContent = '❚❚ Pause enregistrement'; say('Enregistrement en cours…');
+  } else {
+    Object.keys(rec.open).forEach(n => record(false, +n));
+    rec.pedal.push([recTime(), false]);
+    rec.pausedAt = performance.now() / 1000;
+    $('recPause').textContent = '▶ Reprendre'; say('En pause : ce que tu joues n’est pas enregistré.');
+  }
+};
 function record(on, note, vel) {
-  if (!rec) return;
-  const t = performance.now() / 1000, open = rec.open[note];
+  if (!rec || (rec.pausedAt && on)) return;
+  const t = recTime(), open = rec.open[note];
   if (open) { rec.notes.push({ midi: note, start: open.t, len: t - open.t, vel: open.vel }); delete rec.open[note]; }
   if (on) rec.open[note] = { t, vel };
 }
 $('rec').onclick = async () => {
   if (!rec) {
-    silence(); reset(); rec = { notes: [], open: {}, pedal: [] };
-    $('rec').textContent = '■ Arrêter l’enregistrement';
+    silence(); reset(); rec = { notes: [], open: {}, pedal: [], skipped: 0, pausedAt: 0 };
+    $('recPause').hidden = false; $('recPause').textContent = '❚❚ Pause enregistrement';
+    $('rec').textContent = '■ Terminer et garder';
     return say('Joue ton morceau, puis arrête.');
   }
   Object.keys(rec.open).forEach(n => record(false, +n));
   const pedals = rec.pedal;
   const found = rec.notes.sort((a, b) => a.start - b.start); rec = null;
+  $('recPause').hidden = true;
   // Avec la pédale, la note continue de sonner après le relâchement
   for (const n of found) {
     const off = n.start + n.len, before = pedals.filter(x => x[0] <= off).pop();
@@ -568,7 +594,13 @@ $('rec').onclick = async () => {
   found.forEach(n => n.start -= first);
   const exact = found.map(n => [n.midi, +n.start.toFixed(3), +n.len.toFixed(3), n.vel, +n.ring.toFixed(3)]);
   await show(toXml(found).replace('?>', '?><!--jeu:' + JSON.stringify(exact) + '-->'), 'Mon jeu ' + new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }));
-  if (song.length) say('Partition créée. Écoute-la, puis enregistre-la dans ♫ Morceaux.');
+  if (song.length) {
+    const all = library();
+    let name = title, i = 2;
+    while (all[name]) name = `${title} (${i++})`;
+    all[name] = { folder: 'Mes enregistrements', xml: xmlNow };
+    if (store(all)) { title = name; say(`${name} : gardé dans ♫ Morceaux, dossier « Mes enregistrements ».`); }
+  }
 };
 $('pause').onclick = () => {
   if (!run) return;
@@ -604,18 +636,20 @@ $('pdf').onclick = async () => {
 function onMidi({ data: [status, note, vel] }) {
   const type = status & 0xF0;
   if (type === 0x90 || type === 0x80) record(type === 0x90 && vel > 0, note, vel);
-  if (rec && type === 0xB0 && note === 64) rec.pedal.push([performance.now() / 1000, vel >= 64]);
-  if (type === 0x90 && vel > 0) { midiText('Clavier connecté', true); startNote(note, vel); press(note); }
+  if (rec && !rec.pausedAt && type === 0xB0 && note === 64) rec.pedal.push([recTime(), vel >= 64]);
+  if (type === 0x90 && vel > 0) { startNote(note, vel); press(note); }
   else if (type === 0x80 || type === 0x90) { endNote(note); release(note); }
   else if (type === 0xB0 && note === 64) setPedal(vel >= 64);
 }
 if (!navigator.requestMIDIAccess) midiText('Pas de MIDI dans ce navigateur', false);
 else navigator.requestMIDIAccess().then(access => {
   const connect = () => {
-    let count = 0;
-    access.inputs.forEach(input => { input.onmidimessage = onMidi; if (input.state !== 'disconnected' && !/network|session/i.test(input.name)) count++; });
-    midiText(count ? 'Clavier connecté' : 'Aucun clavier détecté', count > 0);
+    const names = [...access.inputs.values()]
+      .filter(i => i.state !== 'disconnected' && !/network|session|virtual|typing|midiweb|through/i.test(i.name))
+      .map(i => i.name);
+    midiText(names.length ? `Clavier : ${names.join(', ')}` : 'Aucun clavier détecté', names.length > 0);
   };
+  setInterval(connect, 2000);
   access.onstatechange = connect; connect();
   setTimeout(connect, 1000); setTimeout(connect, 3000);
 }).catch(() => midiText('Accès MIDI refusé', false));
@@ -706,25 +740,27 @@ async function api(url, options) {
   if (!j.success) throw new Error(j.data?.message || j.errors?.join(' ') || 'MVSEP a refusé la demande');
   return j;
 }
-async function isolatePiano(file) {
+const relay = () => $('relay').value.trim().replace(/\/+$/, '');
+try { $('relay').value = localStorage.getItem('relais') || ''; } catch {}
+$('relay').oninput = () => { try { localStorage.setItem('relais', relay()); } catch {} };
+async function transkun(file, song) {
   const form = new FormData();
   form.append('api_token', $('token').value.trim());
   form.append('audiofile', file);
-  form.append('sep_type', '29'); form.append('add_opt1', '5');
-  form.append('output_format', '0'); form.append('is_demo', '0');
-  say('Envoi de la chanson à MVSEP…');
-  const { data } = await api('https://mvsep.com/api/separation/create', { method: 'POST', body: form });
+  form.append('sep_type', '113'); form.append('add_opt1', song ? '1' : '0');
+  form.append('is_demo', '0');
+  say('Envoi à MVSEP…');
+  const { data } = await api(relay() + '/api/separation/create', { method: 'POST', body: form });
   for (let i = 0; i < 360; i++) {
     await pause(5000);
-    const j = await api('https://mvsep.com/api/separation/get?hash=' + data.hash);
-    if (j.status === 'failed') throw new Error('la séparation a échoué');
-    if (j.status !== 'done') { say(`Séparation du piano en cours (${Math.floor((i + 1) / 12)} min), garde cette page ouverte…`); continue; }
-    const label = f => `${f.type || f.download || f.url}`.toLowerCase();
-    const found = j.data.files.find(f => label(f).includes('piano') && !label(f).includes('other')) || j.data.files[0];
-    say('Téléchargement de la piste piano…');
-    const r = await fetch(found.url.replace(/\\\//g, '/'));
-    if (!r.ok) throw new Error('piste piano introuvable');
-    return r.blob();
+    const j = await api(relay() + '/api/separation/get?hash=' + data.hash);
+    if (j.status === 'failed') throw new Error('la transcription a échoué');
+    if (j.status !== 'done') { say(`Transkun travaille (${Math.floor((i + 1) / 12)} min), garde cette page ouverte…`); continue; }
+    const address = f => String(f.url || f.link || '').replace(/\\\//g, '/');
+    const found = j.data.files.find(f => /\.midi?($|\?)/i.test(`${address(f)} ${f.download || ''}`)) || j.data.files[0];
+    const r = await fetch(relay() + '/file?url=' + encodeURIComponent(address(found)));
+    if (!r.ok) throw new Error((await r.json().catch(() => null))?.data?.message || 'fichier MIDI introuvable');
+    return r.arrayBuffer();
   }
   throw new Error('la file d’attente est trop longue, réessaie plus tard');
 }
@@ -735,18 +771,19 @@ async function pick(id) {
   if (!file || busy) return;
   clearInterval(watch);
   const full = id === 'songInput';
-  if (full && !$('token').value.trim()) { input.value = ''; return alertLine('Ajoute d’abord ta clé MVSEP dans « Réglage des chansons ».'); }
+  const online = relay() && $('token').value.trim();
+  if (full && !online) { input.value = ''; return alertLine('Ajoute la clé MVSEP et l’adresse du relais dans « Réglage des chansons ».'); }
   busy = true; $('libBox').close();
   try {
-    const audioFile = full ? await isolatePiano(file) : file;
-    say('Lecture du fichier…');
-    say('Lecture du fichier…');
-    const found = clean(await transcribe(audioFile), +$('detail').value);
-    attach(audioFile);
-    if (!found.length) throw new Error('aucune note détectée');
-    // On garde les temps réels détectés, sans les arrondir
-    const exact = found.map(n => [n.midi, +n.start.toFixed(3), +n.len.toFixed(3), 80, +n.len.toFixed(3)]);
-    silence(); await show(toXml(found).replace('?>', '?><!--jeu:' + JSON.stringify(exact) + '-->'), file.name.replace(/\.[^.]+$/, ''));
+    const name = file.name.replace(/\.[^.]+$/, '');
+    if (online) await loadMidi(await transkun(file, full), name);
+    else {
+      say('Lecture du fichier…');
+      const found = clean(await transcribe(file), +$('detail').value);
+      if (!found.length) throw new Error('aucune note détectée');
+      silence(); await show(toXml(found).replace('?>', '?><!--jeu:' + JSON.stringify(found.map(n => [n.midi, +n.start.toFixed(3), +n.len.toFixed(3), 80, +n.len.toFixed(3)])) + '-->'), name);
+    }
+    attach(file);
   } catch (e) { say('Erreur : ' + e.message); }
   input.value = ''; busy = false;
 }
