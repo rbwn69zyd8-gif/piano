@@ -27,6 +27,13 @@
   dialog { border:0; border-radius:18px; background:#222644; color:#f1f2fb; width:min(520px,92vw); max-height:80vh; }
   dialog input, dialog select { width:100%; margin:4px 0 12px; }
   .item { display:flex; gap:8px; margin:6px 0; } .item button:first-child { flex:1; }
+  body.sky { background:linear-gradient(#3f9fe8,#8f68e0); }
+  body.sky #tiles, body.sky #scoreWrap { background:linear-gradient(#5cc4ff,#ba8cff); }
+  body.sky #scoreWrap { background:linear-gradient(#24306e,#3d2a6e); }
+  body.sky button, body.sky label.btn, body.sky select { background:#101238; }
+  body.sky #view { background:#fff; color:#101238; }
+  body.sky #status, body.sky .ok, body.sky .ko { color:#fff; font-weight:700; }
+  body.sky #keyboard { border-color:#5ff3ff; }
   summary { padding:10px 0; font-weight:700; }
 </style>
 </head>
@@ -44,7 +51,9 @@
   <button id="start" class="main">Recommencer</button>
   <button id="play">Écouter</button>
   <select id="inst"></select>
-  <label><input type="range" id="speed" min="30" max="100" step="5" value="70"> <span id="speedText">70 %</span></label>
+  <button id="live">Jouer avec ce son</button>
+  <label><input type="range" id="speed" min="30" max="150" step="5" value="70"> <span id="speedText">70 %</span></label>
+  <button id="theme">Design Ciel</button>
   <button id="view">Mode Tuiles</button>
 </div>
 <div id="status">Choisis un morceau.</div>
@@ -78,6 +87,33 @@ for (let n = 21; n <= 108; n++) {
   $('keyboard').appendChild(el); keys[n] = el;
 }
 
+// Design Ciel : on zoome sur les touches du morceau pour avoir des tuiles larges
+const sky = () => document.body.classList.contains('sky');
+function layout() {
+  let lo = 21, hi = 108;
+  if (sky() && song.length) {
+    lo = Math.min(...song.map(n => n.pitch)) - 2; hi = Math.max(...song.map(n => n.pitch)) + 2;
+    while (hi - lo < 36) { lo--; hi++; }
+    lo = Math.max(21, lo); hi = Math.min(108, hi);
+    if (black(lo)) lo--; if (black(hi)) hi++;
+  }
+  const shown = whites.filter(n => n >= lo && n <= hi), u = 100 / shown.length;
+  for (let n = 21; n <= 108; n++) {
+    const el = keys[n], i = shown.filter(x => x < n).length;
+    el.style.display = n >= lo && n <= hi ? '' : 'none';
+    el.style.left = (black(n) ? i * u - u * 0.3 : i * u) + '%';
+    el.style.width = (black(n) ? u * 0.6 : u) + '%';
+  }
+}
+function theme(on) {
+  document.body.classList.toggle('sky', on);
+  $('theme').textContent = on ? 'Design Nuit' : 'Design Ciel';
+  try { localStorage.setItem('sky', on ? '1' : ''); } catch {}
+  layout();
+}
+$('theme').onclick = () => theme(!sky());
+try { if (localStorage.getItem('sky')) theme(true); } catch {}
+
 // ---------- Partition ----------
 let song = [], notes = [], xmlNow = '', title = '', hand = 0;
 async function show(xml, name) {
@@ -94,7 +130,7 @@ async function show(xml, name) {
     const staves = [...el.closest('g.measure').querySelectorAll('g.staff')];
     song.push({ id, pitch: v.pitch, t: e.tstamp, dur: v.duration, hand: staves.indexOf(el.closest('g.staff')) === 0 ? 1 : 2 });
   }
-  xmlNow = xml; title = name; restart();
+  xmlNow = xml; title = name; restart(); layout();
 }
 
 // ---------- Moteur de jeu ----------
@@ -199,19 +235,42 @@ function draw() {
   pen.setTransform(r, 0, 0, r, 0, 0); pen.clearRect(0, 0, W, H);
   const scale = H / 3000, line = H * 0.68;
   pen.fillStyle = '#f2a93b'; pen.fillRect(0, line, W, 3);
+  if (sky()) {
+    pen.fillStyle = '#ffffff80';
+    for (const k of Object.values(keys)) if (k.className.startsWith('wkey') && k.style.display !== 'none') pen.fillRect(k.offsetLeft, 0, 1.5, H);
+    pen.fillStyle = '#5ff3ff'; pen.fillRect(0, line, W, 4);
+  }
   for (const n of notes) {
-    const bottom = line - (n.t - now) * scale, height = Math.max(12, n.dur * scale - 4), k = keys[n.pitch];
+    const bottom = line - (n.t - now) * scale, height = Math.max(28, n.dur * scale - 4), k = keys[n.pitch];
     if (!k || bottom < 0 || bottom - height > H) continue;
     pen.fillStyle = n.miss ? '#ff5a66' : n.hand === 1 ? '#3d8bff' : '#ff4fa8';
+    if (sky()) { pen.shadowColor = n.hand === 1 ? '#5ff3ff' : '#ff8ae2'; pen.shadowBlur = 16; pen.fillStyle = n.miss ? '#d9364a' : '#101238'; }
     pen.fillRect(k.offsetLeft + 1, bottom - height, k.offsetWidth - 2, height);
+    pen.shadowBlur = 0;
     if (n.from !== null && n.to > n.from) {
-      pen.fillStyle = '#35e08a';
+      pen.fillStyle = sky() ? '#2bb6ff' : '#35e08a';
       pen.fillRect(k.offsetLeft + 1, bottom - n.to * height, k.offsetWidth - 2, (n.to - n.from) * height);
     }
+    // Nom de la note en bas de la tuile, le dièse en dessous
+    const x = k.offsetLeft + k.offsetWidth / 2;
+    pen.fillStyle = '#fff'; pen.textAlign = 'center'; pen.strokeStyle = '#000a'; pen.lineWidth = 3;
+    pen.font = `bold ${k.offsetWidth < 17 ? 10 : 12}px system-ui`;
+    const label = ['Do','Do','Ré','Ré','Mi','Fa','Fa','Sol','Sol','La','La','Si'][n.pitch % 12];
+    const y = bottom - (black(n.pitch) ? 16 : 6);
+    pen.strokeText(label, x, y); pen.fillText(label, x, y);
+    if (black(n.pitch)) { pen.strokeText('♯', x, bottom - 4); pen.fillText('♯', x, bottom - 4); }
+    pen.textAlign = 'left';
   }
   if (bad && performance.now() < bad.until) { pen.fillStyle = '#ff3b30'; pen.fillRect(keys[bad.p].offsetLeft, H - 40, keys[bad.p].offsetWidth, 40); }
   pen.fillStyle = '#fff'; pen.font = 'bold 20px system-ui';
-  pen.fillText(`${score} points    Série : ${streak}`, 12, 28);
+  if (!sky()) return pen.fillText(`${score} points    Série : ${streak}`, 12, 28);
+  const rate = notes.length ? notes.filter(n => n.hit !== null && run !== 'listen').length / notes.length : 0;
+  pen.textAlign = 'center'; pen.font = '34px system-ui';
+  [0.3, 0.6, 0.95].forEach((t, i) => { pen.fillStyle = rate >= t ? '#ffc52e' : '#ffffff70'; pen.fillText('★', W / 2 - 44 + i * 44, 34); });
+  pen.font = 'bold 56px system-ui'; pen.lineWidth = 4; pen.strokeStyle = '#3a3f8f'; pen.fillStyle = '#fff';
+  pen.strokeText(score, W / 2, 92); pen.fillText(score, W / 2, 92);
+  pen.font = 'bold 18px system-ui'; pen.fillText(`Série : ${streak}`, W / 2, 118);
+  pen.textAlign = 'left';
 }
 
 // ---------- Son : vrais échantillons d'instruments ----------
@@ -237,24 +296,106 @@ async function load(p) {
   }
   throw new Error('son introuvable');
 }
-$('inst').add(new Option('Grand piano Yamaha C5 (réaliste)', 'grand/'));
+// Grand piano enregistré, avec acoustique de salle et accompagnement
+const FX = {
+  concert: { name: 'Piano de concert', sec: 2.8, wet: 0.35 },
+  cordes: { name: 'Piano et orchestre à cordes', sec: 3, wet: 0.35, pad: 'string_ensemble_1' },
+  choeur: { name: 'Piano et chœur', sec: 4, wet: 0.45, pad: 'choir_aahs' },
+  harpe: { name: 'Piano et harpe', sec: 2.8, wet: 0.35, pad: 'orchestral_harp' },
+  cathedrale: { name: 'Piano en cathédrale', sec: 5.5, wet: 0.7 },
+  opera: { name: 'Piano à l’opéra', sec: 3.8, wet: 0.5 },
+  feutre: { name: 'Piano feutré', sec: 2, wet: 0.25, low: 1800 },
+  brillant: { name: 'Piano de concert brillant', sec: 2.4, wet: 0.3, high: 6 },
+  sec: { name: 'Grand piano sans écho' },
+};
+const concert = document.createElement('optgroup'); concert.label = 'Concert';
+for (const k in FX) concert.append(new Option(FX[k].name, `grand/${k}`));
+$('inst').append(concert);
+const rooms = {};
+let master;
+function output() {
+  if (!master) { master = audio.createDynamicsCompressor(); master.connect(audio.destination); }
+  return master;
+}
+// Fabrique l'écho d'une salle : un bruit qui s'éteint doucement
+function room(sec) {
+  if (rooms[sec]) return rooms[sec];
+  const size = Math.floor(audio.sampleRate * sec), buf = audio.createBuffer(2, size, audio.sampleRate);
+  for (let c = 0; c < 2; c++) {
+    const d = buf.getChannelData(c);
+    for (let i = 0; i < size; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / size) ** 3;
+  }
+  const conv = audio.createConvolver(); conv.buffer = buf; conv.connect(output());
+  return rooms[sec] = conv;
+}
+const padSound = (p, pad) => fetchSound(`https://cdn.jsdelivr.net/gh/gleitz/midi-js-soundfonts@gh-pages/FluidR3_GM/${pad}-mp3/${noteName(p)}.mp3`);
 const KINDS = { acoustic_grand_piano: 'Piano à queue', bright_acoustic_piano: 'Piano brillant', honkytonk_piano: 'Piano bastringue', electric_grand_piano: 'Grand électrique', electric_piano_1: 'Électrique 1', electric_piano_2: 'Électrique 2', harpsichord: 'Clavecin', clavinet: 'Clavinet', celesta: 'Célesta', music_box: 'Boîte à musique', vibraphone: 'Vibraphone', church_organ: 'Orgue' };
 for (const [bank, label] of [['FluidR3_GM', 'Série A'], ['MusyngKite', 'Série B'], ['FatBoy', 'Série C']]) {
   const group = document.createElement('optgroup'); group.label = label;
   for (const k in KINDS) group.append(new Option(`${KINDS[k]} (${label})`, `${bank}/${k}`));
   $('inst').append(group);
 }
-async function sound(n) {
+$('inst').value = 'grand/concert';
+async function sound(n, live) {
   const src = audio.createBufferSource(), gain = audio.createGain();
   const found = await load(n.pitch);
   src.buffer = found.buffer; src.playbackRate.value = found.rate;
-  const end = audio.currentTime + n.dur / speed() / 1000;
-  gain.gain.setValueAtTime(0.8, audio.currentTime);
+  const end = audio.currentTime + (live ? 30 : n.dur / speed() / 1000);
+  if (live) { if (n.off) return; n.voices.push(gain); }
+  gain.gain.setValueAtTime(0.8 * (n.vol || 1), audio.currentTime);
   gain.gain.setTargetAtTime(0, end, 0.15);
-  src.connect(gain).connect(audio.destination);
+  const [bank, kind] = $('inst').value.split('/'), fx = bank === 'grand' ? FX[kind] : {};
+  let tone = gain;
+  if (fx.low || fx.high) {
+    tone = audio.createBiquadFilter();
+    tone.type = fx.low ? 'lowpass' : 'highshelf';
+    tone.frequency.value = fx.low || 3000; tone.gain.value = fx.high || 0;
+    gain.connect(tone);
+  }
+  src.connect(gain); tone.connect(output());
+  if (fx.wet) { const wet = audio.createGain(); wet.gain.value = fx.wet * 0.25; tone.connect(wet).connect(room(fx.sec)); }
+  if (fx.pad) padSound(n.pitch, fx.pad).then(buffer => {
+    if (live ? n.off : run !== 'listen') return;
+    const extra = audio.createBufferSource(), soft = audio.createGain(), t = audio.currentTime;
+    extra.buffer = buffer; if (live) n.voices.push(soft);
+    soft.gain.setValueAtTime(0, t); soft.gain.linearRampToValueAtTime(0.25, t + 0.15);
+    soft.gain.setTargetAtTime(0, Math.max(end, t + 0.2), 0.3);
+    extra.connect(soft).connect(output()); soft.connect(room(fx.sec));
+    extra.start(); extra.stop(Math.max(end, t) + 1.5);
+    playing.add(extra); extra.onended = () => playing.delete(extra);
+  }).catch(() => {});
   src.start(); src.stop(end + 0.8);
   playing.add(src); src.onended = () => playing.delete(src);
 }
+// Jouer soi-même avec le son choisi, pédale comprise
+let liveOn = false, pedal = false;
+const voices = {}, waiting = new Set();
+function stopNote(p) {
+  const n = voices[p];
+  if (!n) return;
+  n.off = true; delete voices[p];
+  for (const g of n.voices) { g.gain.cancelScheduledValues(audio.currentTime); g.gain.setTargetAtTime(0, audio.currentTime, 0.12); }
+}
+function startNote(p, vel) {
+  if (!liveOn) return;
+  stopNote(p); waiting.delete(p);
+  const n = voices[p] = { pitch: p, vol: vel / 90, voices: [] };
+  sound(n, true).catch(() => say('Son indisponible : vérifie la connexion.'));
+}
+function endNote(p) { if (pedal) waiting.add(p); else stopNote(p); }
+function setPedal(on) { pedal = on; if (!on) { waiting.forEach(stopNote); waiting.clear(); } }
+function wake() {
+  if (navigator.audioSession) navigator.audioSession.type = 'playback';
+  audio ||= new (window.AudioContext || window.webkitAudioContext)();
+  audio.resume();
+}
+$('live').onclick = () => {
+  liveOn = !liveOn; $('live').classList.toggle('on', liveOn);
+  if (!liveOn) return Object.keys(voices).forEach(stopNote);
+  wake();
+  song.forEach(n => load(n.pitch).catch(() => {}));
+  say('Son activé. Si tu entends deux pianos, coupe « Local Control » sur le Yamaha.');
+};
 function silence() { playing.forEach(s => s.stop()); playing.clear(); }
 $('play').onclick = async () => {
   if (run === 'listen') { silence(); return restart(); }
@@ -263,7 +404,9 @@ $('play').onclick = async () => {
   audio ||= new (window.AudioContext || window.webkitAudioContext)();
   audio.resume(); silence(); reset();
   say('Chargement du son…');
-  try { await Promise.all([...new Set(notes.map(n => n.pitch))].map(load)); }
+  const pitches = [...new Set(notes.map(n => n.pitch))], pad = FX[$('inst').value.split('/')[1]]?.pad;
+  if (pad) await Promise.allSettled(pitches.map(p => padSound(p, pad)));
+  try { await Promise.all(pitches.map(load)); }
   catch { return say('Son indisponible : vérifie la connexion.'); }
   run = 'listen'; $('play').textContent = 'Arrêter'; say(title);
 };
@@ -326,8 +469,9 @@ $('library').onclick = () => { list(); $('libBox').showModal(); };
 function midiText(text, ok) { $('midiStatus').textContent = text; $('midiStatus').className = ok ? 'ok' : 'ko'; }
 function onMidi({ data: [status, note, vel] }) {
   const type = status & 0xF0;
-  if (type === 0x90 && vel > 0) { midiText('Clavier connecté', true); press(note); }
-  else if (type === 0x80 || type === 0x90) release(note);
+  if (type === 0x90 && vel > 0) { midiText('Clavier connecté', true); startNote(note, vel); press(note); }
+  else if (type === 0x80 || type === 0x90) { endNote(note); release(note); }
+  else if (type === 0xB0 && note === 64) setPedal(vel >= 64);
 }
 if (!navigator.requestMIDIAccess) midiText('Pas de MIDI dans ce navigateur', false);
 else navigator.requestMIDIAccess().then(access => {
