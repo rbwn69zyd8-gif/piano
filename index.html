@@ -25,7 +25,7 @@
   .bkey { position:absolute; top:0; height:62%; background:#1a1a22; z-index:2; }
   .wkey.next, .bkey.next { background:#f2a93b; } .wkey.on, .bkey.on { background:#4b7bff; }
   dialog { border:0; border-radius:18px; background:#222644; color:#f1f2fb; width:min(520px,92vw); max-height:80vh; }
-  dialog input, dialog select { width:100%; margin:4px 0 12px; }
+  dialog details { margin-bottom:12px; } dialog input, dialog select { width:100%; margin:4px 0 12px; }
   .item { display:flex; gap:8px; margin:6px 0; } .item button:first-child { flex:1; }
   body.sky { background:linear-gradient(#3f9fe8,#8f68e0); }
   body.sky #tiles, body.sky #scoreWrap { background:linear-gradient(#5cc4ff,#ba8cff); }
@@ -34,26 +34,18 @@
   body.sky #view { background:#fff; color:#101238; }
   body.sky #status, body.sky .ok, body.sky .ko { color:#fff; font-weight:700; }
   body.sky #keyboard { border-color:#5ff3ff; }
+  dialog .row { margin:0 0 14px; } dialog input[type=range] { width:180px; margin:0; } dialog input[type=checkbox] { width:auto; margin:0 8px 0 0; } dialog select { width:auto; max-width:100%; margin:0; }
+  #saveBox select { width:100%; }
   summary { padding:10px 0; font-weight:700; }
 </style>
 </head>
 <body>
 <div class="row">
-  <span id="midiStatus" class="ko">Aucun clavier détecté</span>
-  <label class="btn main" for="fileInput">Choisir un MP3</label><input type="file" id="fileInput" accept=".mp3,.m4a,.wav">
-  <label class="btn" for="xmlInput">MusicXML</label><input type="file" id="xmlInput" accept=".xml,.musicxml">
-  <button id="library">Mes partitions</button>
-  <button id="save">Enregistrer</button>
-</div>
-<div class="row">
-  <button data-hand="2">Gauche</button><button data-hand="0" class="on">Deux mains</button><button data-hand="1">Droite</button>
-  <select id="mode"><option value="step">Pas à pas</option><option value="flow">En continu</option></select>
-  <button id="start" class="main">Recommencer</button>
+  <button id="library">♫ Morceaux</button>
+  <button id="settings">⚙ Réglages</button>
+  <button id="start" class="main">Démarrer</button>
   <button id="play">Écouter</button>
-  <select id="inst"></select>
-  <button id="live">Jouer avec ce son</button>
-  <label><input type="range" id="speed" min="30" max="150" step="5" value="70"> <span id="speedText">70 %</span></label>
-  <button id="theme">Design Ciel</button>
+  <span id="midiStatus" class="ko">Aucun clavier détecté</span>
   <button id="view">Mode Tuiles</button>
 </div>
 <div id="status">Choisis un morceau.</div>
@@ -66,7 +58,24 @@
   <label>Ou nouveau dossier<input type="text" id="newFolder" placeholder="Entraînement"></label>
   <button value="ok" class="main">Enregistrer</button> <button value="">Annuler</button>
 </form></dialog>
-<dialog id="libBox"><div id="list"></div><form method="dialog"><button>Fermer</button></form></dialog>
+<dialog id="libBox">
+  <div class="row"><label class="btn main" for="fileInput">Importer du piano seul</label><input type="file" id="fileInput" accept=".mp3,.m4a,.wav">
+  <label class="btn main" for="songInput">Importer une chanson complète</label><input type="file" id="songInput" accept=".mp3,.m4a,.wav">
+  <label class="btn" for="xmlInput">MusicXML</label><input type="file" id="xmlInput" accept=".xml,.musicxml">
+  <button id="save">Enregistrer l’actuel</button></div>
+  <details><summary>Réglage des chansons (une seule fois)</summary>
+  <p>Colle ta clé gratuite MVSEP (compte sur mvsep.com, page « user-api »). Tes chansons sont envoyées à ce service.</p>
+  <input type="text" id="token" placeholder="Clé MVSEP" autocapitalize="off" autocorrect="off"></details>
+  <div id="list"></div><form method="dialog"><button>Fermer</button></form>
+</dialog>
+<dialog id="setBox">
+  <div class="row"><button data-hand="2">Gauche</button><button data-hand="0" class="on">Deux mains</button><button data-hand="1">Droite</button></div>
+  <div class="row">Jeu <select id="mode"><option value="step">Pas à pas</option><option value="flow">En continu</option></select></div>
+  <div class="row">Vitesse <input type="range" id="speed" min="30" max="150" step="5" value="70"> <span id="speedText">70 %</span></div>
+  <div class="row">Son <select id="inst"></select> <button id="live">Jouer avec ce son</button></div>
+  <div class="row"><button id="theme">Design Ciel</button></div>
+  <form method="dialog"><button class="main">OK</button></form>
+</dialog>
 
 <script type="module">
 import createVerovioModule from 'https://cdn.jsdelivr.net/npm/verovio@latest/dist/verovio-module.mjs';
@@ -463,6 +472,7 @@ function list() {
   }));
   if (!Object.keys(all).length) $('list').textContent = 'Aucune partition enregistrée.';
 }
+$('settings').onclick = () => $('setBox').showModal();
 $('library').onclick = () => { list(); $('libBox').showModal(); };
 
 // ---------- Clavier MIDI ----------
@@ -500,7 +510,7 @@ async function transcribe(file) {
     (f, o) => { frames.push(...f); onsets.push(...o); },
     p => say(`Détection des notes : ${Math.round(p * 100)} %`));
   return bp.noteFramesToTime(bp.outputToNotesPoly(frames, onsets, 0.5, 0.3, 11))
-    .map(n => ({ midi: Math.round(n.pitchMidi), start: n.startTimeSeconds, len: n.durationSeconds }))
+    .map(n => ({ midi: Math.round(n.pitchMidi), start: n.startTimeSeconds, len: n.durationSeconds, amp: n.amplitude }))
     .sort((a, b) => a.start - b.start);
 }
 
@@ -549,24 +559,66 @@ function toXml(notes) {
   return xml + '</part></score-partwise>';
 }
 
+// ---------- Chanson complète : MVSEP isole le piano ----------
+try { $('token').value = localStorage.getItem('mvsep') || ''; } catch {}
+$('token').oninput = () => { try { localStorage.setItem('mvsep', $('token').value.trim()); } catch {} };
+const pause = ms => new Promise(r => setTimeout(r, ms));
+async function api(url, options) {
+  let r;
+  try { r = await fetch(url, options); }
+  catch { throw new Error('impossible de joindre MVSEP (connexion ou blocage du navigateur)'); }
+  const j = await r.json();
+  if (!j.success) throw new Error(j.data?.message || j.errors?.join(' ') || 'MVSEP a refusé la demande');
+  return j;
+}
+async function isolatePiano(file) {
+  const form = new FormData();
+  form.append('api_token', $('token').value.trim());
+  form.append('audiofile', file);
+  form.append('sep_type', '29'); form.append('add_opt1', '5');
+  form.append('output_format', '0'); form.append('is_demo', '0');
+  say('Envoi de la chanson à MVSEP…');
+  const { data } = await api('https://mvsep.com/api/separation/create', { method: 'POST', body: form });
+  for (let i = 0; i < 360; i++) {
+    await pause(5000);
+    const j = await api('https://mvsep.com/api/separation/get?hash=' + data.hash);
+    if (j.status === 'failed') throw new Error('la séparation a échoué');
+    if (j.status !== 'done') { say(`Séparation du piano en cours (${Math.floor((i + 1) / 12)} min), garde cette page ouverte…`); continue; }
+    const label = f => `${f.type || f.download || f.url}`.toLowerCase();
+    const found = j.data.files.find(f => label(f).includes('piano') && !label(f).includes('other')) || j.data.files[0];
+    say('Téléchargement de la piste piano…');
+    const r = await fetch(found.url.replace(/\\\//g, '/'));
+    if (!r.ok) throw new Error('piste piano introuvable');
+    return r.blob();
+  }
+  throw new Error('la file d’attente est trop longue, réessaie plus tard');
+}
+
 let busy = false, watch;
-async function pickMp3() {
-  const input = $('fileInput'), file = input.files[0];
+async function pick(id) {
+  const input = $(id), file = input.files[0];
   if (!file || busy) return;
-  busy = true; clearInterval(watch);
+  clearInterval(watch);
+  const full = id === 'songInput';
+  if (full && !$('token').value.trim()) { input.value = ''; return alertLine('Ajoute d’abord ta clé MVSEP dans « Réglage des chansons ».'); }
+  busy = true; $('libBox').close();
   try {
+    const audioFile = full ? await isolatePiano(file) : file;
     say('Lecture du fichier…');
-    const found = await transcribe(file);
+    const found = await transcribe(audioFile);
     if (!found.length) throw new Error('aucune note détectée');
     silence(); await show(toXml(found), file.name.replace(/\.[^.]+$/, ''));
   } catch (e) { say('Erreur : ' + e.message); }
   input.value = ''; busy = false;
 }
-$('fileInput').addEventListener('change', pickMp3);
-$('fileInput').addEventListener('click', () => {
-  if (busy) return;
-  $('fileInput').value = ''; clearInterval(watch); watch = setInterval(pickMp3, 500);
-});
+function alertLine(text) { $('libBox').close(); say(text); }
+for (const id of ['fileInput', 'songInput']) {
+  $(id).addEventListener('change', () => pick(id));
+  $(id).addEventListener('click', () => {
+    if (busy) return;
+    $(id).value = ''; clearInterval(watch); watch = setInterval(() => pick(id), 500);
+  });
+}
 $('xmlInput').onchange = async ev => {
   const file = ev.target.files[0];
   if (file) await show(await file.text(), file.name.replace(/\.[^.]+$/, ''));
