@@ -43,11 +43,7 @@
   <select id="mode"><option value="step">Pas à pas</option><option value="flow">En continu</option></select>
   <button id="start" class="main">Recommencer</button>
   <button id="play">Écouter</button>
-  <select id="inst">
-    <option value="acoustic_grand_piano">Piano à queue</option><option value="bright_acoustic_piano">Piano brillant</option>
-    <option value="electric_grand_piano">Grand piano électrique</option><option value="electric_piano_1">Piano électrique</option>
-    <option value="harpsichord">Clavecin</option><option value="church_organ">Orgue</option>
-  </select>
+  <select id="inst"></select>
   <label><input type="range" id="speed" min="30" max="100" step="5" value="70"> <span id="speedText">70 %</span></label>
   <button id="view">Mode Tuiles</button>
 </div>
@@ -117,7 +113,7 @@ function reset() {
   run = null; score = streak = errors = held = 0;
   song.forEach(n => paint(n, ''));
   notes = song.filter(n => !hand || n.hand === hand);
-  notes.forEach(n => Object.assign(n, { hit: null, miss: false, end: false, released: false, seen: false }));
+  notes.forEach(n => Object.assign(n, { hit: null, miss: false, end: false, released: false, seen: false, from: null, to: 0 }));
   Object.keys(holding).forEach(k => delete holding[k]);
   now = (notes[0]?.t || 0) - 2000;
   $('play').textContent = 'Écouter';
@@ -146,6 +142,11 @@ function tick(time) {
       else if (!down.has(n.pitch) && now < n.t + n.dur * 0.75) next = now;
     }
     now = next;
+    for (const n of notes) {
+      if (n.hit === null || !(run === 'listen' || (holding[n.pitch] === n && down.has(n.pitch)))) continue;
+      const part = Math.max(0, Math.min(1, (now - n.t) / n.dur));
+      n.from ??= part; n.to = Math.max(n.to, part);
+    }
     for (const n of notes) {
       if (n.end || n.t > now + 60) continue;
       if (run === 'listen') {
@@ -196,12 +197,17 @@ function draw() {
   const W = $('keyboard').clientWidth, H = canvas.clientHeight, r = window.devicePixelRatio || 1;
   if (canvas.width !== Math.round(W * r) || canvas.height !== Math.round(H * r)) { canvas.width = W * r; canvas.height = H * r; }
   pen.setTransform(r, 0, 0, r, 0, 0); pen.clearRect(0, 0, W, H);
-  const scale = H / 3000;
+  const scale = H / 3000, line = H * 0.68;
+  pen.fillStyle = '#f2a93b'; pen.fillRect(0, line, W, 3);
   for (const n of notes) {
-    const bottom = H - (n.t - now) * scale, height = Math.max(12, n.dur * scale - 4), k = keys[n.pitch];
+    const bottom = line - (n.t - now) * scale, height = Math.max(12, n.dur * scale - 4), k = keys[n.pitch];
     if (!k || bottom < 0 || bottom - height > H) continue;
-    pen.fillStyle = n.miss ? '#ff5a66' : n.hit !== null ? '#4fd39a' : n.hand === 1 ? '#3d8bff' : '#ff4fa8';
+    pen.fillStyle = n.miss ? '#ff5a66' : n.hand === 1 ? '#3d8bff' : '#ff4fa8';
     pen.fillRect(k.offsetLeft + 1, bottom - height, k.offsetWidth - 2, height);
+    if (n.from !== null && n.to > n.from) {
+      pen.fillStyle = '#35e08a';
+      pen.fillRect(k.offsetLeft + 1, bottom - n.to * height, k.offsetWidth - 2, (n.to - n.from) * height);
+    }
   }
   if (bad && performance.now() < bad.until) { pen.fillStyle = '#ff3b30'; pen.fillRect(keys[bad.p].offsetLeft, H - 40, keys[bad.p].offsetWidth, 40); }
   pen.fillStyle = '#fff'; pen.font = 'bold 20px system-ui';
@@ -212,14 +218,36 @@ function draw() {
 let audio = null;
 const samples = {}, playing = new Set();
 const NAMES = ['C','Db','D','Eb','E','F','Gb','G','Ab','A','Bb','B'];
-function load(p) {
-  const inst = $('inst').value;
-  return samples[inst + p] ||= fetch(`https://cdn.jsdelivr.net/gh/gleitz/midi-js-soundfonts@gh-pages/FluidR3_GM/${inst}-mp3/${NAMES[p % 12]}${Math.floor(p / 12) - 1}.mp3`)
-    .then(r => r.arrayBuffer()).then(d => audio.decodeAudioData(d));
+const SHORT = { A: 'A', C: 'C', Eb: 'Ds', Gb: 'Fs' };
+const noteName = p => NAMES[p % 12] + (Math.floor(p / 12) - 1);
+function fetchSound(url) {
+  return samples[url] ||= fetch(url).then(r => { if (!r.ok) throw 0; return r.arrayBuffer(); })
+    .then(d => audio.decodeAudioData(d)).catch(e => { delete samples[url]; throw e; });
+}
+// Renvoie le son et la vitesse de lecture ; si un son manque, on essaie une autre banque
+async function load(p) {
+  const [bank, inst] = $('inst').value.split('/');
+  if (bank === 'grand') {
+    const base = 21 + Math.round((p - 21) / 3) * 3;
+    const file = SHORT[NAMES[base % 12]] + (Math.floor(base / 12) - 1);
+    return { buffer: await fetchSound(`https://tonejs.github.io/audio/salamander/${file}.mp3`), rate: 2 ** ((p - base) / 12) };
+  }
+  for (const b of [bank, 'MusyngKite', 'FluidR3_GM', 'FatBoy']) {
+    try { return { buffer: await fetchSound(`https://cdn.jsdelivr.net/gh/gleitz/midi-js-soundfonts@gh-pages/${b}/${inst}-mp3/${noteName(p)}.mp3`), rate: 1 }; } catch {}
+  }
+  throw new Error('son introuvable');
+}
+$('inst').add(new Option('Grand piano Yamaha C5 (réaliste)', 'grand/'));
+const KINDS = { acoustic_grand_piano: 'Piano à queue', bright_acoustic_piano: 'Piano brillant', honkytonk_piano: 'Piano bastringue', electric_grand_piano: 'Grand électrique', electric_piano_1: 'Électrique 1', electric_piano_2: 'Électrique 2', harpsichord: 'Clavecin', clavinet: 'Clavinet', celesta: 'Célesta', music_box: 'Boîte à musique', vibraphone: 'Vibraphone', church_organ: 'Orgue' };
+for (const [bank, label] of [['FluidR3_GM', 'Série A'], ['MusyngKite', 'Série B'], ['FatBoy', 'Série C']]) {
+  const group = document.createElement('optgroup'); group.label = label;
+  for (const k in KINDS) group.append(new Option(`${KINDS[k]} (${label})`, `${bank}/${k}`));
+  $('inst').append(group);
 }
 async function sound(n) {
   const src = audio.createBufferSource(), gain = audio.createGain();
-  src.buffer = await load(n.pitch);
+  const found = await load(n.pitch);
+  src.buffer = found.buffer; src.playbackRate.value = found.rate;
   const end = audio.currentTime + n.dur / speed() / 1000;
   gain.gain.setValueAtTime(0.8, audio.currentTime);
   gain.gain.setTargetAtTime(0, end, 0.15);
