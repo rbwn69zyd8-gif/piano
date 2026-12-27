@@ -63,7 +63,7 @@ const setProgress = (p) => {
 };
 
 // ---------- Clavier à l'écran (do 2 à do 7) ----------
-const FIRST = 36, LAST = 96;
+const FIRST = 21, LAST = 108;
 const isBlack = (n) => [1, 3, 6, 8, 10].includes(n % 12);
 const keyEls = {};
 (function buildKeyboard() {
@@ -180,7 +180,7 @@ async function initMidi() {
     const access = await navigator.requestMIDIAccess();
     const connect = () => {
       let count = 0;
-      access.inputs.forEach(input => { input.onmidimessage = handleMidi; count++; });
+      access.inputs.forEach(input => { input.onmidimessage = handleMidi; if (input.state !== 'disconnected' && !/network|session/i.test(input.name)) count++; });
       setMidiStatus(count > 0);
     };
     access.onstatechange = connect;
