@@ -55,6 +55,8 @@
   <select id="saved"></select>
   <button id="save">Enregistrer</button>
   <button id="del">Supprimer</button>
+  <button id="copy">Copier</button>
+  <button id="paste">Coller</button>
 </div>
 <div class="row">
   <div class="group">
@@ -67,6 +69,11 @@
   <label class="speed">Vitesse <input type="range" id="speed" min="30" max="100" step="5" value="70"> <span id="speedText">70 %</span></label>
   <button id="view">Mode Tuiles</button>
 </div>
+<dialog id="box">
+  <p>Appuie longuement dans la case, choisis Coller, puis Ouvrir.</p>
+  <textarea id="pasted" rows="6" style="width:100%"></textarea>
+  <form method="dialog"><button value="open">Ouvrir</button> <button value="">Annuler</button></form>
+</dialog>
 <div id="status">Choisis un MP3 ou une partition enregistrée.</div>
 <div id="scoreWrap"><div id="score"></div></div>
 <canvas id="tiles"></canvas>
@@ -179,6 +186,7 @@ function play() {
   const list = steps.map(s => ({ t: s.t, notes: s.notes.filter(inHand) })).filter(s => s.notes.length);
   if (!list.length) return say('Ouvre d’abord une partition.');
   restart();
+  if (navigator.audioSession) navigator.audioSession.type = 'playback';
   audio = new (window.AudioContext || window.webkitAudioContext)();
   audio.resume();
   const speed = $('speed').value / 100, t0 = list[0].t;
@@ -261,6 +269,20 @@ $('del').onclick = () => {
 };
 refresh();
 
+// Passer un morceau d'un navigateur à l'autre par le presse-papiers
+$('copy').onclick = () => {
+  if (!xmlNow) return say('Ouvre d’abord un morceau.');
+  navigator.clipboard.writeText(title + '\n' + xmlNow)
+    .then(() => say('Partition copiée. Colle-la dans l’autre navigateur.'))
+    .catch(() => say('Copie impossible ici.'));
+};
+$('paste').onclick = () => { $('pasted').value = ''; $('box').returnValue = ''; $('box').showModal(); };
+$('box').onclose = () => {
+  if ($('box').returnValue !== 'open') return;
+  const text = $('pasted').value, i = text.indexOf('<?xml');
+  if (i < 0) return say('Ce texte n’est pas une partition copiée.');
+  show(text.slice(i), text.slice(0, i).trim() || 'Morceau collé');
+};
 $('play').onclick = play;
 $('restart').onclick = restart;
 $('speed').oninput = () => { $('speedText').textContent = $('speed').value + ' %'; if (timers.length) restart(); };
