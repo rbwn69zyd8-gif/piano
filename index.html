@@ -45,6 +45,8 @@
   <button id="settings">⚙ Réglages</button>
   <button id="start" class="main">Démarrer</button>
   <button id="play">Écouter</button>
+  <button id="pause">Pause</button>
+  <button id="rec">● Enregistrer mon jeu</button>
   <span id="midiStatus" class="ko">Aucun clavier détecté</span>
   <button id="view">Mode Tuiles</button>
 </div>
@@ -62,7 +64,9 @@
   <div class="row"><label class="btn main" for="fileInput">Importer du piano seul</label><input type="file" id="fileInput" accept=".mp3,.m4a,.wav">
   <label class="btn main" for="songInput">Importer une chanson complète</label><input type="file" id="songInput" accept=".mp3,.m4a,.wav">
   <label class="btn" for="xmlInput">MusicXML</label><input type="file" id="xmlInput" accept=".xml,.musicxml">
-  <button id="save">Enregistrer l’actuel</button></div>
+  <button id="save">Enregistrer l’actuel</button>
+  <button id="pdf">Créer un PDF</button></div>
+  <div class="row">Détail des MP3 <select id="detail"><option value="1">Simple</option><option value="2" selected>Normal</option><option value="3">Tout</option></select></div>
   <details><summary>Réglage des chansons (une seule fois)</summary>
   <p>Colle ta clé gratuite MVSEP (compte sur mvsep.com, page « user-api »). Tes chansons sont envoyées à ce service.</p>
   <input type="text" id="token" placeholder="Clé MVSEP" autocapitalize="off" autocorrect="off"></details>
@@ -139,7 +143,7 @@ async function show(xml, name) {
     const staves = [...el.closest('g.measure').querySelectorAll('g.staff')];
     song.push({ id, pitch: v.pitch, t: e.tstamp, dur: v.duration, hand: staves.indexOf(el.closest('g.staff')) === 0 ? 1 : 2 });
   }
-  xmlNow = xml; title = name; restart(); layout();
+  xmlNow = xml; title = name; pdfFile = null; $('pdf').textContent = 'Créer un PDF'; restart(); layout();
 }
 
 // ---------- Moteur de jeu ----------
@@ -154,7 +158,9 @@ function paint(n, cls) {
   el.classList.remove('expected', 'done', 'wrong', 'playing');
   if (cls) el.classList.add(cls);
 }
+let paused = false;
 function reset() {
+  paused = false; $('pause').textContent = 'Pause';
   run = null; score = streak = errors = held = 0;
   song.forEach(n => paint(n, ''));
   notes = song.filter(n => !hand || n.hand === hand);
@@ -178,7 +184,7 @@ function finish() {
 }
 function tick(time) {
   const dt = Math.min(100, time - last); last = time;
-  if (run) {
+  if (run && !paused) {
     let next = now + dt * speed();
     // Pas à pas : on attend la note à jouer, et les notes à tenir
     if (run === 'step') for (const n of notes) {
@@ -309,10 +315,10 @@ async function load(p) {
 const FX = {
   concert: { name: 'Piano de concert', sec: 2.8, wet: 0.35 },
   cordes: { name: 'Piano et orchestre à cordes', sec: 3, wet: 0.35, pad: 'string_ensemble_1' },
-  choeur: { name: 'Piano et chœur', sec: 4, wet: 0.45, pad: 'choir_aahs' },
+  choeur: { name: 'Piano et chœur', sec: 3, wet: 0.4, pad: 'choir_aahs' },
   harpe: { name: 'Piano et harpe', sec: 2.8, wet: 0.35, pad: 'orchestral_harp' },
-  cathedrale: { name: 'Piano en cathédrale', sec: 5.5, wet: 0.7 },
-  opera: { name: 'Piano à l’opéra', sec: 3.8, wet: 0.5 },
+  cathedrale: { name: 'Piano en cathédrale', sec: 3, wet: 0.5 },
+  opera: { name: 'Piano à l’opéra', sec: 3, wet: 0.45 },
   feutre: { name: 'Piano feutré', sec: 2, wet: 0.25, low: 1800 },
   brillant: { name: 'Piano de concert brillant', sec: 2.4, wet: 0.3, high: 6 },
   sec: { name: 'Grand piano sans écho' },
@@ -323,7 +329,8 @@ $('inst').append(concert);
 const rooms = {};
 let master;
 function output() {
-  if (!master) { master = audio.createDynamicsCompressor(); master.connect(audio.destination); }
+  if (!master) { master = audio.createGain(); master.gain.value = 0.5;
+    const limit = audio.createDynamicsCompressor(); master.connect(limit).connect(audio.destination); }
   return master;
 }
 // Fabrique l'écho d'une salle : un bruit qui s'éteint doucement
@@ -350,8 +357,9 @@ async function sound(n, live) {
   const found = await load(n.pitch);
   src.buffer = found.buffer; src.playbackRate.value = found.rate;
   const end = audio.currentTime + (live ? 30 : n.dur / speed() / 1000);
-  if (live) { if (n.off) return; n.voices.push(gain); }
-  gain.gain.setValueAtTime(0.8 * (n.vol || 1), audio.currentTime);
+  if (live) { if (n.off) return; n.voices.push({ gain, src }); }
+  gain.gain.setValueAtTime(0, audio.currentTime);
+  gain.gain.linearRampToValueAtTime(0.7 * Math.min(1, n.vol || 1), audio.currentTime + 0.008);
   gain.gain.setTargetAtTime(0, end, 0.15);
   const [bank, kind] = $('inst').value.split('/'), fx = bank === 'grand' ? FX[kind] : {};
   let tone = gain;
@@ -366,7 +374,7 @@ async function sound(n, live) {
   if (fx.pad) padSound(n.pitch, fx.pad).then(buffer => {
     if (live ? n.off : run !== 'listen') return;
     const extra = audio.createBufferSource(), soft = audio.createGain(), t = audio.currentTime;
-    extra.buffer = buffer; if (live) n.voices.push(soft);
+    extra.buffer = buffer; if (live) n.voices.push({ gain: soft, src: extra });
     soft.gain.setValueAtTime(0, t); soft.gain.linearRampToValueAtTime(0.25, t + 0.15);
     soft.gain.setTargetAtTime(0, Math.max(end, t + 0.2), 0.3);
     extra.connect(soft).connect(output()); soft.connect(room(fx.sec));
@@ -383,7 +391,11 @@ function stopNote(p) {
   const n = voices[p];
   if (!n) return;
   n.off = true; delete voices[p];
-  for (const g of n.voices) { g.gain.cancelScheduledValues(audio.currentTime); g.gain.setTargetAtTime(0, audio.currentTime, 0.12); }
+  for (const { gain, src } of n.voices) {
+    const t = audio.currentTime;
+    gain.gain.cancelScheduledValues(t); gain.gain.setValueAtTime(gain.gain.value, t);
+    gain.gain.setTargetAtTime(0, t, 0.1); src.stop(t + 0.6);
+  }
 }
 function startNote(p, vel) {
   if (!liveOn) return;
@@ -477,8 +489,62 @@ $('library').onclick = () => { list(); $('libBox').showModal(); };
 
 // ---------- Clavier MIDI ----------
 function midiText(text, ok) { $('midiStatus').textContent = text; $('midiStatus').className = ok ? 'ok' : 'ko'; }
+let rec = null;
+function record(on, note) {
+  if (!rec) return;
+  const t = performance.now() / 1000, start = rec.open[note];
+  if (start !== undefined) { rec.notes.push({ midi: note, start, len: Math.max(0.1, t - start) }); delete rec.open[note]; }
+  if (on) rec.open[note] = t;
+}
+$('rec').onclick = async () => {
+  if (!rec) {
+    silence(); reset(); rec = { notes: [], open: {} };
+    $('rec').textContent = '■ Arrêter l’enregistrement';
+    return say('Joue ton morceau, puis arrête.');
+  }
+  Object.keys(rec.open).forEach(n => record(false, +n));
+  const found = rec.notes.sort((a, b) => a.start - b.start); rec = null;
+  $('rec').textContent = '● Enregistrer mon jeu';
+  if (!found.length) return say('Aucune note enregistrée : vérifie le clavier.');
+  const first = found[0].start;
+  found.forEach(n => n.start -= first);
+  await show(toXml(found), 'Mon jeu ' + new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }));
+  say('Partition créée. Écoute-la, puis enregistre-la dans ♫ Morceaux.');
+};
+$('pause').onclick = () => {
+  if (!run) return;
+  paused = !paused; $('pause').textContent = paused ? 'Reprendre' : 'Pause';
+  if (paused) silence(); else if (run === 'listen') notes.forEach(n => { if (!n.end) n.hit = null; });
+};
+let pdfFile = null, pdfFor = '';
+$('pdf').onclick = async () => {
+  if (pdfFile && pdfFor === xmlNow) {
+    try { await navigator.share({ files: [pdfFile] }); } catch { window.open(URL.createObjectURL(pdfFile)); }
+    return;
+  }
+  const pages = [...document.querySelectorAll('#score > svg')];
+  if (!pages.length) return;
+  $('pdf').textContent = 'Préparation…';
+  try {
+    const { jsPDF } = await import('https://cdn.jsdelivr.net/npm/jspdf@2.5.2/+esm');
+    const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+    for (const [i, svg] of pages.entries()) {
+      const img = new Image();
+      img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg));
+      await img.decode();
+      const c = document.createElement('canvas'); c.width = 1400; c.height = Math.round(1400 * img.height / img.width);
+      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+      const k = Math.min(555 / c.width, 800 / c.height);
+      if (i) doc.addPage();
+      doc.addImage(c.toDataURL('image/jpeg', 0.92), 'JPEG', 20, 20, c.width * k, c.height * k);
+    }
+    pdfFile = new File([doc.output('blob')], `${title}.pdf`, { type: 'application/pdf' }); pdfFor = xmlNow;
+    $('pdf').textContent = 'Partager le PDF';
+  } catch (e) { $('pdf').textContent = 'PDF impossible'; say('Erreur PDF : ' + e.message); }
+};
 function onMidi({ data: [status, note, vel] }) {
   const type = status & 0xF0;
+  if (type === 0x90 || type === 0x80) record(type === 0x90 && vel > 0, note);
   if (type === 0x90 && vel > 0) { midiText('Clavier connecté', true); startNote(note, vel); press(note); }
   else if (type === 0x80 || type === 0x90) { endNote(note); release(note); }
   else if (type === 0xB0 && note === 64) setPedal(vel >= 64);
@@ -514,6 +580,15 @@ async function transcribe(file) {
     .sort((a, b) => a.start - b.start);
 }
 
+// Enlève les notes faibles, les fausses harmoniques et les accords trop chargés
+function clean(notes, level) {
+  if (level === 3) return notes;
+  const kept = notes.filter(n => n.amp >= (level === 1 ? 0.45 : 0.32) && n.len >= (level === 1 ? 0.14 : 0.09)
+    && !notes.some(b => [12, 19, 24].includes(n.midi - b.midi) && Math.abs(n.start - b.start) < 0.06 && n.amp < b.amp * 0.8));
+  const groups = {};
+  for (const n of kept) (groups[Math.round(n.start / 0.1) + (n.midi >= 60 ? 'd' : 'g')] ||= []).push(n);
+  return Object.values(groups).flatMap(g => g.sort((a, b) => b.amp - a.amp).slice(0, level === 1 ? 2 : 4)).sort((a, b) => a.start - b.start);
+}
 function tempoOf(notes) {
   const gaps = notes.slice(1).map((n, i) => n.start - notes[i].start).filter(g => g > 0.12 && g < 1.5).sort((a, b) => a - b);
   let beat = gaps[Math.floor(gaps.length / 2)] || 0.6;
@@ -605,7 +680,8 @@ async function pick(id) {
   try {
     const audioFile = full ? await isolatePiano(file) : file;
     say('Lecture du fichier…');
-    const found = await transcribe(audioFile);
+    let found = await transcribe(audioFile);
+    found = clean(found, +$('detail').value);
     if (!found.length) throw new Error('aucune note détectée');
     silence(); await show(toXml(found), file.name.replace(/\.[^.]+$/, ''));
   } catch (e) { say('Erreur : ' + e.message); }
