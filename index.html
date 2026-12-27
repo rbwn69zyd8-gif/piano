@@ -75,7 +75,7 @@
 <dialog id="setBox">
   <div class="row"><button data-hand="2">Gauche</button><button data-hand="0" class="on">Deux mains</button><button data-hand="1">Droite</button></div>
   <div class="row">Jeu <select id="mode"><option value="step">Pas à pas</option><option value="flow">En continu</option></select></div>
-  <div class="row">Vitesse <input type="range" id="speed" min="30" max="150" step="5" value="70"> <span id="speedText">70 %</span></div>
+  <div class="row">Vitesse <input type="range" id="speed" min="30" max="150" step="5" value="100"> <span id="speedText">100 %</span></div>
   <div class="row">Son <select id="inst"></select> <button id="live">Jouer avec ce son</button></div>
   <div class="row"><button id="theme">Design Ciel</button></div>
   <form method="dialog"><button class="main">OK</button></form>
@@ -142,6 +142,16 @@ async function show(xml, name) {
     if (v.pitch === undefined || !el) continue;
     const staves = [...el.closest('g.measure').querySelectorAll('g.staff')];
     song.push({ id, pitch: v.pitch, t: e.tstamp, dur: v.duration, hand: staves.indexOf(el.closest('g.staff')) === 0 ? 1 : 2 });
+  }
+  // Morceau enregistré : on garde les temps, durées et forces réellement joués
+  const played = xml.match(/<!--jeu:(.*?)-->/);
+  if (played) {
+    song = JSON.parse(played[1]).map(([pitch, start, len, vel, ring]) => {
+      const t = start * 1000;
+      const shown = song.filter(x => x.pitch === pitch).sort((a, b) => Math.abs(a.t - t) - Math.abs(b.t - t))[0];
+      return { id: shown?.id, hand: pitch >= 60 ? 1 : 2, pitch, t, dur: len * 1000, ring: ring * 1000, vol: vel / 90 };
+    });
+    $('speed').value = 100; $('speedText').textContent = '100 %';
   }
   xmlNow = xml; title = name; pdfFile = null; $('pdf').textContent = 'Créer un PDF'; restart(); layout();
 }
@@ -356,7 +366,7 @@ async function sound(n, live) {
   const src = audio.createBufferSource(), gain = audio.createGain();
   const found = await load(n.pitch);
   src.buffer = found.buffer; src.playbackRate.value = found.rate;
-  const end = audio.currentTime + (live ? 30 : n.dur / speed() / 1000);
+  const end = audio.currentTime + (live ? 30 : (n.ring || n.dur) / speed() / 1000);
   if (live) { if (n.off) return; n.voices.push({ gain, src }); }
   gain.gain.setValueAtTime(0, audio.currentTime);
   gain.gain.linearRampToValueAtTime(0.7 * Math.min(1, n.vol || 1), audio.currentTime + 0.008);
@@ -490,25 +500,33 @@ $('library').onclick = () => { list(); $('libBox').showModal(); };
 // ---------- Clavier MIDI ----------
 function midiText(text, ok) { $('midiStatus').textContent = text; $('midiStatus').className = ok ? 'ok' : 'ko'; }
 let rec = null;
-function record(on, note) {
+function record(on, note, vel) {
   if (!rec) return;
-  const t = performance.now() / 1000, start = rec.open[note];
-  if (start !== undefined) { rec.notes.push({ midi: note, start, len: Math.max(0.1, t - start) }); delete rec.open[note]; }
-  if (on) rec.open[note] = t;
+  const t = performance.now() / 1000, open = rec.open[note];
+  if (open) { rec.notes.push({ midi: note, start: open.t, len: t - open.t, vel: open.vel }); delete rec.open[note]; }
+  if (on) rec.open[note] = { t, vel };
 }
 $('rec').onclick = async () => {
   if (!rec) {
-    silence(); reset(); rec = { notes: [], open: {} };
+    silence(); reset(); rec = { notes: [], open: {}, pedal: [] };
     $('rec').textContent = '■ Arrêter l’enregistrement';
     return say('Joue ton morceau, puis arrête.');
   }
   Object.keys(rec.open).forEach(n => record(false, +n));
+  const pedals = rec.pedal;
   const found = rec.notes.sort((a, b) => a.start - b.start); rec = null;
+  // Avec la pédale, la note continue de sonner après le relâchement
+  for (const n of found) {
+    const off = n.start + n.len, before = pedals.filter(x => x[0] <= off).pop();
+    const up = before?.[1] ? pedals.find(x => x[0] > off && !x[1]) : null;
+    n.ring = (up ? up[0] : off) - n.start;
+  }
   $('rec').textContent = '● Enregistrer mon jeu';
   if (!found.length) return say('Aucune note enregistrée : vérifie le clavier.');
   const first = found[0].start;
   found.forEach(n => n.start -= first);
-  await show(toXml(found), 'Mon jeu ' + new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }));
+  const exact = found.map(n => [n.midi, +n.start.toFixed(3), +n.len.toFixed(3), n.vel, +n.ring.toFixed(3)]);
+  await show(toXml(found).replace('?>', '?><!--jeu:' + JSON.stringify(exact) + '-->'), 'Mon jeu ' + new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }));
   say('Partition créée. Écoute-la, puis enregistre-la dans ♫ Morceaux.');
 };
 $('pause').onclick = () => {
@@ -544,7 +562,8 @@ $('pdf').onclick = async () => {
 };
 function onMidi({ data: [status, note, vel] }) {
   const type = status & 0xF0;
-  if (type === 0x90 || type === 0x80) record(type === 0x90 && vel > 0, note);
+  if (type === 0x90 || type === 0x80) record(type === 0x90 && vel > 0, note, vel);
+  if (rec && type === 0xB0 && note === 64) rec.pedal.push([performance.now() / 1000, vel >= 64]);
   if (type === 0x90 && vel > 0) { midiText('Clavier connecté', true); startNote(note, vel); press(note); }
   else if (type === 0x80 || type === 0x90) { endNote(note); release(note); }
   else if (type === 0xB0 && note === 64) setPedal(vel >= 64);
@@ -588,6 +607,24 @@ function clean(notes, level) {
   const groups = {};
   for (const n of kept) (groups[Math.round(n.start / 0.1) + (n.midi >= 60 ? 'd' : 'g')] ||= []).push(n);
   return Object.values(groups).flatMap(g => g.sort((a, b) => b.amp - a.amp).slice(0, level === 1 ? 2 : 4)).sort((a, b) => a.start - b.start);
+}
+// Modèle spécialisé piano (Google Magenta, Onsets and Frames) ; Basic Pitch en secours
+let pianoModel = null;
+async function transcribePiano(file) {
+  if (!window.mm) await new Promise((ok, ko) => {
+    const tag = document.createElement('script');
+    tag.src = 'https://cdn.jsdelivr.net/npm/@magenta/music@1.23.1';
+    tag.onload = ok; tag.onerror = ko; document.head.append(tag);
+  });
+  if (!pianoModel) {
+    say('Chargement du modèle piano (la première fois, c’est long)…');
+    const model = new window.mm.OnsetsAndFrames('https://storage.googleapis.com/magentadata/js/checkpoints/transcription/onsets_frames_uni');
+    await model.initialize(); pianoModel = model;
+  }
+  say('Écoute du morceau… cela peut prendre quelques minutes, garde la page ouverte.');
+  const result = await pianoModel.transcribeFromAudioFile(file);
+  return result.notes.map(n => ({ midi: n.pitch, start: n.startTime, len: n.endTime - n.startTime, vel: n.velocity || 80, amp: 1 }))
+    .sort((a, b) => a.start - b.start);
 }
 function tempoOf(notes) {
   const gaps = notes.slice(1).map((n, i) => n.start - notes[i].start).filter(g => g > 0.12 && g < 1.5).sort((a, b) => a - b);
@@ -680,10 +717,16 @@ async function pick(id) {
   try {
     const audioFile = full ? await isolatePiano(file) : file;
     say('Lecture du fichier…');
-    let found = await transcribe(audioFile);
-    found = clean(found, +$('detail').value);
+    let found = [], special = true;
+    try { found = await transcribePiano(audioFile); } catch (e) { console.error(e); }
+    if (!found.length) { special = false; say('Modèle piano indisponible, essai avec l’ancien…'); found = await transcribe(audioFile); }
+    const level = +$('detail').value;
+    if (!special || level === 1) found = clean(found, level);
     if (!found.length) throw new Error('aucune note détectée');
-    silence(); await show(toXml(found), file.name.replace(/\.[^.]+$/, ''));
+    // On garde les temps réels détectés, sans les arrondir
+    const exact = found.map(n => [n.midi, +n.start.toFixed(3), +n.len.toFixed(3), n.vel || 80, +n.len.toFixed(3)]);
+    silence(); await show(toXml(found).replace('?>', '?><!--jeu:' + JSON.stringify(exact) + '-->'), file.name.replace(/\.[^.]+$/, ''));
+    say(special ? `${title} : transcrit avec le modèle piano.` : `${title} : transcrit avec l’ancien modèle (moins précis).`);
   } catch (e) { say('Erreur : ' + e.message); }
   input.value = ''; busy = false;
 }
