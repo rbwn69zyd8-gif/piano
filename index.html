@@ -37,7 +37,7 @@
   <span style="flex:1"></span>
   <label><input type="checkbox" id="autoClef" checked> Partition à deux mains</label>
   <label class="btn" for="fileInput">Choisir un MP3</label>
-  <input type="file" id="fileInput" accept="audio/*">
+  <input type="file" id="fileInput" accept=".mp3,.m4a,.wav">
   <label class="btn secondary" for="xmlInput">Ouvrir un MusicXML</label>
   <input type="file" id="xmlInput" accept=".xml,.musicxml,.mxl">
   <button class="secondary" id="restartBtn">Recommencer</button>
@@ -51,7 +51,7 @@
 <div id="keyboard"></div>
 <script type="module">
 import createVerovioModule from 'https://cdn.jsdelivr.net/npm/verovio@latest/dist/verovio-module.mjs';
-import { VerovioToolkit } from 'https://cdn.jsdelivr.net/npm/verovio@latest/dist/verovio-toolkit-wasm.mjs';
+import { VerovioToolkit } from 'https://cdn.jsdelivr.net/npm/verovio@latest/dist/verovio.mjs';
 
 // ---------- Petits outils ----------
 const $ = (id) => document.getElementById(id);
