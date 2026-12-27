@@ -65,6 +65,8 @@
   <label class="btn main" for="songInput">Importer une chanson complète</label><input type="file" id="songInput" accept=".mp3,.m4a,.wav">
   <label class="btn" for="xmlInput">MusicXML</label><input type="file" id="xmlInput" accept=".xml,.musicxml">
   <button id="save">Enregistrer l’actuel</button>
+  <label class="btn main" for="midiInput">Importer un MIDI</label><input type="file" id="midiInput" accept=".mid,.midi">
+  <label class="btn" for="origInput">Joindre le MP3 original</label><input type="file" id="origInput" accept=".mp3,.m4a,.wav">
   <button id="pdf">Créer un PDF</button></div>
   <div class="row">Détail des MP3 <select id="detail"><option value="1">Simple</option><option value="2" selected>Normal</option><option value="3">Tout</option></select></div>
   <details><summary>Réglage des chansons (une seule fois)</summary>
@@ -132,7 +134,7 @@ let song = [], notes = [], xmlNow = '', title = '', hand = 0;
 async function show(xml, name) {
   const tk = await ready;
   tk.setOptions({ pageWidth: Math.max(600, window.innerWidth - 60) * 2, scale: 45, adjustPageHeight: true, breaks: 'auto', footer: 'none' });
-  if (!tk.loadData(xml)) return say('Partition illisible.');
+  if (!tk.loadData(xml.replace(/<!--jeu:[\s\S]*?-->/, ''))) { say('Partition illisible.'); return false; }
   let svg = '';
   for (let p = 1; p <= tk.getPageCount(); p++) svg += tk.renderToSVG(p);
   $('score').innerHTML = svg;
@@ -154,6 +156,8 @@ async function show(xml, name) {
     $('speed').value = 100; $('speedText').textContent = '100 %';
   }
   xmlNow = xml; title = name; pdfFile = null; $('pdf').textContent = 'Créer un PDF'; restart(); layout();
+  if (!song.length) { say('Partition vide : aucune note à afficher.'); return false; }
+  return true;
 }
 
 // ---------- Moteur de jeu ----------
@@ -195,7 +199,7 @@ function finish() {
 function tick(time) {
   const dt = Math.min(100, time - last); last = time;
   if (run && !paused) {
-    let next = now + dt * speed();
+    let next = run === 'listen' && useOrig() ? orig.currentTime * 1000 : now + dt * speed();
     // Pas à pas : on attend la note à jouer, et les notes à tenir
     if (run === 'step') for (const n of notes) {
       if (n.end || n.t > next) continue;
@@ -363,6 +367,7 @@ for (const [bank, label] of [['FluidR3_GM', 'Série A'], ['MusyngKite', 'Série 
 }
 $('inst').value = 'grand/concert';
 async function sound(n, live) {
+  if ($('inst').value === 'mp3') return;
   const src = audio.createBufferSource(), gain = audio.createGain();
   const found = await load(n.pitch);
   src.buffer = found.buffer; src.playbackRate.value = found.rate;
@@ -408,7 +413,7 @@ function stopNote(p) {
   }
 }
 function startNote(p, vel) {
-  if (!liveOn) return;
+  if (!liveOn || $('inst').value === 'mp3') return;
   stopNote(p); waiting.delete(p);
   const n = voices[p] = { pitch: p, vol: vel / 90, voices: [] };
   sound(n, true).catch(() => say('Son indisponible : vérifie la connexion.'));
@@ -427,13 +432,49 @@ $('live').onclick = () => {
   song.forEach(n => load(n.pitch).catch(() => {}));
   say('Son activé. Si tu entends deux pianos, coupe « Local Control » sur le Yamaha.');
 };
-function silence() { playing.forEach(s => s.stop()); playing.clear(); }
+// Le MP3 original, à écouter avec les tuiles
+let orig = null;
+const useOrig = () => $('inst').value === 'mp3' && orig;
+function attach(file) {
+  orig = new Audio(URL.createObjectURL(file)); orig.preservesPitch = true;
+  $('inst').value = 'mp3';
+}
+$('inst').add(new Option('Mon MP3 original', 'mp3'), 0);
+$('origInput').onchange = ev => {
+  const file = ev.target.files[0];
+  if (file) { silence(); restart(); attach(file); $('libBox').close(); say('MP3 joint : appuie sur Écouter.'); }
+  ev.target.value = '';
+};
+$('midiInput').onchange = async ev => {
+  const file = ev.target.files[0];
+  if (!file) return;
+  $('libBox').close();
+  try {
+    const lib = await import('https://cdn.jsdelivr.net/npm/@tonejs/midi@2.0.28/+esm');
+    const Midi = lib.Midi || lib.default.Midi;
+    const midi = new Midi(await file.arrayBuffer());
+    const found = midi.tracks.flatMap(t => t.notes).map(n => ({ midi: n.midi, start: n.time, len: n.duration, vel: Math.round(n.velocity * 127) }))
+      .filter(n => n.midi >= 21 && n.midi <= 108).sort((a, b) => a.start - b.start);
+    if (!found.length) throw new Error('aucune note dans ce fichier');
+    const exact = found.map(n => [n.midi, +n.start.toFixed(3), +n.len.toFixed(3), n.vel, +n.len.toFixed(3)]);
+    silence(); orig = null; if ($('inst').value === 'mp3') $('inst').value = 'grand/concert';
+    await show(toXml(found).replace('?>', '?><!--jeu:' + JSON.stringify(exact) + '-->'), file.name.replace(/\.[^.]+$/, ''));
+    say(`${title} : ${found.length} notes importées.`);
+  } catch (e) { say('Erreur MIDI : ' + e.message); }
+  ev.target.value = '';
+};
+function silence() { orig?.pause(); playing.forEach(s => s.stop()); playing.clear(); }
 $('play').onclick = async () => {
   if (run === 'listen') { silence(); return restart(); }
   if (!song.length) return say('Ouvre d’abord un morceau.');
   if (navigator.audioSession) navigator.audioSession.type = 'playback';
   audio ||= new (window.AudioContext || window.webkitAudioContext)();
   audio.resume(); silence(); reset();
+  if ($('inst').value === 'mp3') {
+    if (!orig) return say('Joins d’abord le MP3 dans ♫ Morceaux.');
+    orig.currentTime = 0; orig.playbackRate = speed(); now = 0;
+    run = 'listen'; $('play').textContent = 'Arrêter'; orig.play(); return say(title);
+  }
   say('Chargement du son…');
   const pitches = [...new Set(notes.map(n => n.pitch))], pad = FX[$('inst').value.split('/')[1]]?.pad;
   if (pad) await Promise.allSettled(pitches.map(p => padSound(p, pad)));
@@ -443,7 +484,7 @@ $('play').onclick = async () => {
 };
 $('start').onclick = () => { silence(); restart(); if ($('mode').value === 'flow' && notes.length) { run = 'flow'; $('start').textContent = 'Recommencer'; say(title); } };
 $('mode').onchange = () => { silence(); restart(); };
-$('speed').oninput = () => { $('speedText').textContent = $('speed').value + ' %'; };
+$('speed').oninput = () => { $('speedText').textContent = $('speed').value + ' %'; if (orig) orig.playbackRate = speed(); };
 document.querySelectorAll('[data-hand]').forEach(b => b.onclick = () => {
   hand = Number(b.dataset.hand);
   document.querySelectorAll('[data-hand]').forEach(x => x.classList.toggle('on', x === b));
@@ -527,12 +568,12 @@ $('rec').onclick = async () => {
   found.forEach(n => n.start -= first);
   const exact = found.map(n => [n.midi, +n.start.toFixed(3), +n.len.toFixed(3), n.vel, +n.ring.toFixed(3)]);
   await show(toXml(found).replace('?>', '?><!--jeu:' + JSON.stringify(exact) + '-->'), 'Mon jeu ' + new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }));
-  say('Partition créée. Écoute-la, puis enregistre-la dans ♫ Morceaux.');
+  if (song.length) say('Partition créée. Écoute-la, puis enregistre-la dans ♫ Morceaux.');
 };
 $('pause').onclick = () => {
   if (!run) return;
   paused = !paused; $('pause').textContent = paused ? 'Reprendre' : 'Pause';
-  if (paused) silence(); else if (run === 'listen') notes.forEach(n => { if (!n.end) n.hit = null; });
+  if (paused) silence(); else if (useOrig()) { if (run === 'listen') orig.play(); } else if (run === 'listen') notes.forEach(n => { if (!n.end) n.hit = null; });
 };
 let pdfFile = null, pdfFor = '';
 $('pdf').onclick = async () => {
@@ -607,24 +648,6 @@ function clean(notes, level) {
   const groups = {};
   for (const n of kept) (groups[Math.round(n.start / 0.1) + (n.midi >= 60 ? 'd' : 'g')] ||= []).push(n);
   return Object.values(groups).flatMap(g => g.sort((a, b) => b.amp - a.amp).slice(0, level === 1 ? 2 : 4)).sort((a, b) => a.start - b.start);
-}
-// Modèle spécialisé piano (Google Magenta, Onsets and Frames) ; Basic Pitch en secours
-let pianoModel = null;
-async function transcribePiano(file) {
-  if (!window.mm) await new Promise((ok, ko) => {
-    const tag = document.createElement('script');
-    tag.src = 'https://cdn.jsdelivr.net/npm/@magenta/music@1.23.1';
-    tag.onload = ok; tag.onerror = ko; document.head.append(tag);
-  });
-  if (!pianoModel) {
-    say('Chargement du modèle piano (la première fois, c’est long)…');
-    const model = new window.mm.OnsetsAndFrames('https://storage.googleapis.com/magentadata/js/checkpoints/transcription/onsets_frames_uni');
-    await model.initialize(); pianoModel = model;
-  }
-  say('Écoute du morceau… cela peut prendre quelques minutes, garde la page ouverte.');
-  const result = await pianoModel.transcribeFromAudioFile(file);
-  return result.notes.map(n => ({ midi: n.pitch, start: n.startTime, len: n.endTime - n.startTime, vel: n.velocity || 80, amp: 1 }))
-    .sort((a, b) => a.start - b.start);
 }
 function tempoOf(notes) {
   const gaps = notes.slice(1).map((n, i) => n.start - notes[i].start).filter(g => g > 0.12 && g < 1.5).sort((a, b) => a - b);
@@ -717,16 +740,13 @@ async function pick(id) {
   try {
     const audioFile = full ? await isolatePiano(file) : file;
     say('Lecture du fichier…');
-    let found = [], special = true;
-    try { found = await transcribePiano(audioFile); } catch (e) { console.error(e); }
-    if (!found.length) { special = false; say('Modèle piano indisponible, essai avec l’ancien…'); found = await transcribe(audioFile); }
-    const level = +$('detail').value;
-    if (!special || level === 1) found = clean(found, level);
+    say('Lecture du fichier…');
+    const found = clean(await transcribe(audioFile), +$('detail').value);
+    attach(audioFile);
     if (!found.length) throw new Error('aucune note détectée');
     // On garde les temps réels détectés, sans les arrondir
-    const exact = found.map(n => [n.midi, +n.start.toFixed(3), +n.len.toFixed(3), n.vel || 80, +n.len.toFixed(3)]);
+    const exact = found.map(n => [n.midi, +n.start.toFixed(3), +n.len.toFixed(3), 80, +n.len.toFixed(3)]);
     silence(); await show(toXml(found).replace('?>', '?><!--jeu:' + JSON.stringify(exact) + '-->'), file.name.replace(/\.[^.]+$/, ''));
-    say(special ? `${title} : transcrit avec le modèle piano.` : `${title} : transcrit avec l’ancien modèle (moins précis).`);
   } catch (e) { say('Erreur : ' + e.message); }
   input.value = ''; busy = false;
 }
