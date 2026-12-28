@@ -75,7 +75,6 @@
   <button id="pdf">Créer un PDF</button>
   <button id="fix">Retirer les fausses notes</button></div>
   <div class="row">Détail des MP3 <select id="detail"><option value="1">Simple</option><option value="2" selected>Normal</option><option value="3">Tout</option></select></div>
-  <div class="row"><label><input type="checkbox" id="stem"> Chanson complète : garder aussi le piano isolé</label></div>
   <details><summary>Réglage des chansons (une seule fois)</summary>
   <p>Colle ta clé gratuite MVSEP (compte sur mvsep.com, page « user-api »). Tes chansons sont envoyées à ce service.</p>
   <input type="text" id="token" placeholder="Clé MVSEP" autocapitalize="off" autocorrect="off">
@@ -93,6 +92,7 @@
   <div class="row"><button data-hand="2">Gauche</button><button data-hand="0" class="on">Deux mains</button><button data-hand="1">Droite</button></div>
   <div class="row">Jeu <select id="mode"><option value="step">Pas à pas</option><option value="flow">En continu</option></select></div>
   <div class="row">Vitesse <input type="range" id="speed" min="30" max="150" step="5" value="100"> <span id="speedText">100 %</span></div>
+  <div class="row">Écouter <button data-audio="stem">Que le piano</button><button data-audio="mp3">Chanson complète</button></div>
   <div class="row">Son <select id="inst"></select> <button id="live">Jouer avec ce son</button></div>
   <div class="row"><button id="theme">Design Ciel</button></div>
   <form method="dialog"><button class="main">OK</button></form>
@@ -608,7 +608,18 @@ function list() {
   }));
   if (!Object.keys(all).length) $('list').textContent = 'Aucune partition enregistrée.';
 }
-$('settings').onclick = () => $('setBox').showModal();
+const marks = () => document.querySelectorAll('[data-audio]').forEach(b => b.classList.toggle('on', $('inst').value === b.dataset.audio));
+$('settings').onclick = () => { marks(); $('setBox').showModal(); };
+$('inst').addEventListener('change', marks);
+// Passer du piano seul à la chanson complète, même pendant l'écoute
+document.querySelectorAll('[data-audio]').forEach(b => b.onclick = () => {
+  const wanted = b.dataset.audio === 'stem' ? stem : full;
+  if (!wanted) return say(full ? 'Ce morceau n’a pas de piano isolé.' : 'Ce morceau n’a pas de MP3.');
+  const listening = run === 'listen';
+  orig?.pause(); silence();
+  orig = wanted; $('inst').value = b.dataset.audio; marks();
+  if (listening) { orig.currentTime = now / 1000; orig.playbackRate = speed(); if (!paused) orig.play(); }
+});
 $('library').onclick = () => { list(); $('libBox').showModal(); };
 
 // ---------- Clavier MIDI ----------
@@ -853,7 +864,7 @@ async function pick(id) {
     let piano = null;
     if (online) {
       const midi = await job(file, '113', full ? '1' : '0', /\.midi?/i, 'Transcription');
-      if (full && $('stem').checked) piano = await job(file, '29', '5', /piano(?!.*other)/i, 'Isolation du piano').catch(e => (say(e.message), null));
+      if (full) piano = await job(file, '29', '5', /piano(?!.*other)/i, 'Isolation du piano').catch(e => (say(e.message), null));
       await loadMidi(await midi.arrayBuffer(), name);
     }
     else {
