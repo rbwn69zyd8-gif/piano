@@ -588,7 +588,9 @@ function store(all) {
   database.then(db => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(all, 'lib'); t.onabort = fail; }).catch(fail);
   return true;
 }
-const folders = () => [...new Set(Object.values(library()).map(x => x.folder))].sort();
+const extra = () => { try { return JSON.parse(localStorage.getItem('dossiers')) || []; } catch { return []; } };
+const keepFolders = names => { try { localStorage.setItem('dossiers', JSON.stringify([...new Set(names)])); } catch {} };
+const folders = () => [...new Set([...extra(), ...Object.values(library()).map(x => x.folder)])].sort((a, b) => a.localeCompare(b, 'fr'));
 $('save').onclick = () => {
   if (!xmlNow) return say('Rien à enregistrer.');
   $('name').value = title; $('newFolder').value = '';
@@ -601,24 +603,65 @@ $('saveBox').onclose = () => {
   all[name] = { folder: $('newFolder').value.trim() || $('folder').value, xml: xmlNow, audio: curAudio, piano: curPiano };
   if (store(all)) { title = name; say(`${name} : enregistré.`); }
 };
+// Explorateur : renommer, déplacer, supprimer les morceaux et les dossiers
+let edited = '';
+const closed = new Set();
+function make(tag, text, onclick) {
+  const e = document.createElement(tag);
+  if (text) e.textContent = text;
+  if (onclick) e.onclick = onclick;
+  return e;
+}
+function line(...children) { const d = make('div'); d.className = 'item'; d.append(...children); return d; }
+function namer(value, placeholder, done) {
+  const input = make('input'); input.type = 'text'; input.value = value; input.placeholder = placeholder;
+  return line(input, make('button', 'OK', () => { const v = input.value.trim(); if (v) done(v); }));
+}
+function sure(label, action) {
+  const b = make('button', label, () => { if (b.textContent !== 'Sûr ?') b.textContent = 'Sûr ?'; else action(); });
+  return b;
+}
+function moveAll(from, to) {
+  const all = library();
+  for (const n in all) if (all[n].folder === from) all[n] = { ...all[n], folder: to };
+  keepFolders([...extra().filter(f => f !== from), ...(to === 'Sans dossier' ? [] : [to])]);
+  edited = ''; store(all); list();
+}
+function pieceRows(name) {
+  const all = library(), key = 'p:' + name;
+  const open = make('button', name, async () => {
+    $('libBox').close(); silence();
+    await show(all[name].xml, name);
+    if (all[name].audio) attach(all[name].audio, all[name].piano);
+  });
+  const rows = [line(open, make('button', '⋯', () => { edited = edited === key ? '' : key; list(); }))];
+  if (edited !== key) return rows;
+  const move = make('select');
+  move.append(new Option('Déplacer vers…', ''), ...folders().filter(f => f !== all[name].folder).map(f => new Option(f, f)));
+  move.onchange = () => { all[name] = { ...all[name], folder: move.value }; edited = ''; store(all); list(); };
+  rows.push(namer(name, 'Nouveau nom', v => {
+    if (v !== name && all[v]) return say('Ce nom existe déjà.');
+    const item = all[name]; delete all[name]; all[v] = item;
+    if (title === name) title = v;
+    edited = ''; store(all); list();
+  }), line(move, sure('Supprimer', () => { delete all[name]; edited = ''; store(all); list(); })));
+  return rows;
+}
 function list() {
   const all = library();
-  $('list').replaceChildren(...folders().map(f => {
-    const box = document.createElement('details'), head = document.createElement('summary');
-    head.textContent = '📁 ' + f; box.append(head); box.open = true;
-    for (const name of Object.keys(all).filter(n => all[n].folder === f).sort()) {
-      const row = document.createElement('div'), open = document.createElement('button'), del = document.createElement('button');
-      row.className = 'item'; open.textContent = name; del.textContent = 'Supprimer';
-      open.onclick = async () => { $('libBox').close(); silence(); await show(all[name].xml, name); if (all[name].audio) attach(all[name].audio, all[name].piano); };
-      del.onclick = () => {
-        if (del.textContent !== 'Sûr ?') { del.textContent = 'Sûr ?'; return; }
-        delete all[name]; store(all); list();
-      };
-      row.append(open, del); box.append(row);
-    }
+  const boxes = folders().map(folder => {
+    const box = make('details'), key = 'f:' + folder;
+    const inside = Object.keys(all).filter(n => all[n].folder === folder).sort((a, b) => a.localeCompare(b, 'fr'));
+    box.open = !closed.has(folder);
+    box.ontoggle = () => box.open ? closed.delete(folder) : closed.add(folder);
+    box.append(make('summary', `📁 ${folder} (${inside.length})`),
+      line(make('button', 'Renommer ou supprimer le dossier', () => { edited = edited === key ? '' : key; list(); })));
+    if (edited === key) box.append(namer(folder, 'Nouveau nom', v => moveAll(folder, v)),
+      line(sure('Supprimer le dossier (garder les morceaux)', () => moveAll(folder, 'Sans dossier'))));
+    box.append(...inside.flatMap(pieceRows));
     return box;
-  }));
-  if (!Object.keys(all).length) $('list').textContent = 'Aucune partition enregistrée.';
+  });
+  $('list').replaceChildren(namer('', 'Nouveau dossier', v => { keepFolders([...extra(), v]); list(); }), ...boxes);
 }
 const marks = () => document.querySelectorAll('[data-audio]').forEach(b => b.classList.toggle('on', (b.dataset.audio === 'mp3') === whole));
 $('settings').onclick = () => { marks(); $('setBox').showModal(); };
