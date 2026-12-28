@@ -750,6 +750,7 @@ function onMidi({ data: [status, note, vel] }) {
 if (!navigator.requestMIDIAccess) midiText('Pas de MIDI dans ce navigateur', false);
 else navigator.requestMIDIAccess().then(access => {
   const connect = () => {
+    access.inputs.forEach(i => { i.onmidimessage = onMidi; });
     const names = [...access.inputs.values()]
       .filter(i => i.state !== 'disconnected' && !/network|session|virtual|typing|midiweb|through/i.test(i.name))
       .map(i => i.name);
