@@ -408,8 +408,8 @@ async function sound(n, live) {
     gain.connect(tone);
   }
   src.connect(gain); tone.connect(output());
-  if (fx.wet) { const wet = audio.createGain(); wet.gain.value = fx.wet * 0.25; tone.connect(wet).connect(room(fx.sec)); }
-  if (fx.pad) padSound(n.pitch, fx.pad).then(buffer => {
+  if (fx.wet && !live) { const wet = audio.createGain(); wet.gain.value = fx.wet * 0.25; tone.connect(wet).connect(room(fx.sec)); }
+  if (fx.pad && !live) padSound(n.pitch, fx.pad).then(buffer => {
     if (live ? n.off : run !== 'listen') return;
     const extra = audio.createBufferSource(), soft = audio.createGain(), t = audio.currentTime;
     extra.buffer = buffer; if (live) n.voices.push({ gain: soft, src: extra });
@@ -423,6 +423,14 @@ async function sound(n, live) {
   playing.add(src); src.onended = () => playing.delete(src);
 }
 // Jouer soi-même avec le son choisi, pédale comprise
+// Local Control : coupe (ou remet) le son propre du Yamaha par MIDI
+let midiAccess = null;
+function localControl(on) {
+  let sent = 0;
+  midiAccess?.outputs?.forEach(o => { try { o.send([0xB0, 122, on ? 127 : 0]); sent++; } catch {} });
+  return sent;
+}
+addEventListener('pagehide', () => localControl(true));
 let liveOn = false, pedal = false;
 const voices = {}, waiting = new Set();
 function stopNote(p) {
@@ -436,6 +444,8 @@ function stopNote(p) {
   }
 }
 function startNote(p, vel) {
+  const held = Object.keys(voices);
+  if (held.length >= 16) stopNote(+held[0]);
   if (!liveOn || isFile()) return;
   stopNote(p); waiting.delete(p);
   const n = voices[p] = { pitch: p, vol: vel / 90, voices: [] };
@@ -450,10 +460,11 @@ function wake() {
 }
 $('live').onclick = () => {
   liveOn = !liveOn; $('live').classList.toggle('on', liveOn);
-  if (!liveOn) return Object.keys(voices).forEach(stopNote);
+  if (!liveOn) { localControl(true); return Object.keys(voices).forEach(stopNote); }
+  const muted = localControl(false);
   wake();
   song.forEach(n => load(n.pitch).catch(() => {}));
-  say('Son activé. Si tu entends deux pianos, coupe « Local Control » sur le Yamaha.');
+  say(muted ? 'Son activé, son du Yamaha coupé.' : 'Son activé, mais impossible d’envoyer la commande au piano.');
 };
 // Le MP3 original, à écouter avec les tuiles
 let orig = null;
@@ -736,7 +747,8 @@ else navigator.requestMIDIAccess().then(access => {
     midiText(names.length ? `Clavier : ${names.join(', ')}` : 'Aucun clavier détecté', names.length > 0);
   };
   setInterval(connect, 2000);
-  access.onstatechange = connect; connect();
+  midiAccess = access;
+  access.onstatechange = () => { connect(); if (liveOn) localControl(false); }; connect();
   setTimeout(connect, 1000); setTimeout(connect, 3000);
 }).catch(() => midiText('Accès MIDI refusé', false));
 
