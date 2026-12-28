@@ -247,7 +247,8 @@ function tick(time) {
     }
     if (notes.every(n => n.end)) finish();
   }
-  const due = new Set(notes.filter(n => run && !n.end && n.hit === null && n.t <= now + 60).map(n => n.pitch));
+  // La touche reste allumée pendant toute la durée de la note (petite coupure avant de la rejouer)
+  const due = new Set(notes.filter(n => run && !n.miss && n.t <= now + 60 && now < n.t + n.dur - Math.min(60, n.dur / 4)).map(n => n.pitch));
   for (const p in keys) keys[p].classList.toggle('next', due.has(+p));
   if (!dragging) $('bar').value = length ? now / length * 1000 : 0;
   $('time').textContent = clock(dragging ? $('bar').value / 1000 * length : now);
