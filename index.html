@@ -191,10 +191,11 @@ function paint(n, cls) {
   el.classList.remove('expected', 'done', 'wrong', 'playing');
   if (cls) el.classList.add(cls);
 }
-let paused = false, part = [0, 1], length = 0, dragging = false;
+let lastTop = -100, paused = false, part = [0, 1], length = 0, dragging = false;
 const clock = ms => `${Math.floor(Math.max(0, ms) / 60000)}:${String(Math.floor(Math.max(0, ms) / 1000) % 60).padStart(2, '0')}`;
 function reset() {
   paused = false; $('pause').textContent = 'Pause';
+  lastTop = -100;
   run = null; score = streak = errors = held = 0;
   song.forEach(n => paint(n, ''));
   notes = song.filter(n => (!hand || n.hand === hand) && n.t >= part[0] * length && (part[1] === 1 || n.t < part[1] * length));
@@ -253,7 +254,15 @@ function tick(time) {
   draw();
   requestAnimationFrame(tick);
 }
-const follow = n => $(n.id)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+// On ne fait défiler qu'en changeant de ligne, toujours vers le bas
+function follow(n) {
+  const line = $(n.id)?.closest('g.system');
+  if (!line) return;
+  const box = $('scoreWrap'), top = line.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+  if (top <= lastTop + 5) return;
+  lastTop = top;
+  box.scrollTo({ top: Math.max(0, top - 20), behavior: 'smooth' });
+}
 function press(p) {
   down.add(p); keys[p]?.classList.add('on');
   if (run !== 'step' && run !== 'flow') return;
