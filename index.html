@@ -92,7 +92,7 @@
   <div class="row"><button data-hand="2">Gauche</button><button data-hand="0" class="on">Deux mains</button><button data-hand="1">Droite</button></div>
   <div class="row">Jeu <select id="mode"><option value="step">Pas à pas</option><option value="flow">En continu</option></select></div>
   <div class="row">Vitesse <input type="range" id="speed" min="30" max="150" step="5" value="100"> <span id="speedText">100 %</span></div>
-  <div class="row">Écouter <button data-audio="stem">Que le piano</button><button data-audio="mp3">Chanson complète</button></div>
+  <div class="row">Écouter <button data-audio="synth">Que le piano</button><button data-audio="mp3">Chanson complète</button></div>
   <div class="row">Son <select id="inst"></select> <button id="live">Jouer avec ce son</button></div>
   <div class="row"><button id="theme">Design Ciel</button></div>
   <form method="dialog"><button class="main">OK</button></form>
@@ -170,7 +170,8 @@ async function show(xml, name) {
     });
     $('speed').value = 100; $('speedText').textContent = '100 %';
   }
-  curAudio = curPiano = full = stem = orig = null; if (isFile()) $('inst').value = 'grand/concert';
+  curAudio = curPiano = full = stem = orig = null; whole = false;
+  if ($('inst').value === 'stem') $('inst').value = 'grand/concert';
   xmlNow = xml; title = name; pdfFile = null; $('pdf').textContent = 'Créer un PDF'; restart(); layout();
   length = song.reduce((m, n) => Math.max(m, n.t + n.dur), 0); part = [0, 1]; setPart(0, 1);
   $('total').textContent = clock(length);
@@ -390,7 +391,7 @@ for (const [bank, label] of [['FluidR3_GM', 'Série A'], ['MusyngKite', 'Série 
 }
 $('inst').value = 'grand/concert';
 async function sound(n, live) {
-  if (isFile()) return;
+  if ($('inst').value === 'stem' || (!live && whole)) return;
   const src = audio.createBufferSource(), gain = audio.createGain();
   const found = await load(n.pitch);
   src.buffer = found.buffer; src.playbackRate.value = found.rate;
@@ -446,7 +447,7 @@ function stopNote(p) {
 function startNote(p, vel) {
   const held = Object.keys(voices);
   if (held.length >= 16) stopNote(+held[0]);
-  if (!liveOn || isFile()) return;
+  if (!liveOn || $('inst').value === 'stem') return;
   stopNote(p); waiting.delete(p);
   const n = voices[p] = { pitch: p, vol: vel / 90, voices: [] };
   sound(n, true).catch(() => say('Son indisponible : vérifie la connexion.'));
@@ -462,25 +463,25 @@ $('live').onclick = () => {
   liveOn = !liveOn; $('live').classList.toggle('on', liveOn);
   if (!liveOn) { localControl(true); return Object.keys(voices).forEach(stopNote); }
   const muted = localControl(false);
+  if (whole || $('inst').value === 'stem') { if ($('inst').value === 'stem') $('inst').value = 'grand/concert'; source(false); }
   wake();
   song.forEach(n => load(n.pitch).catch(() => {}));
   say(muted ? 'Son activé, son du Yamaha coupé.' : 'Son activé, mais impossible d’envoyer la commande au piano.');
 };
 // Le MP3 original, à écouter avec les tuiles
 let orig = null;
-const isFile = () => ['mp3', 'stem'].includes($('inst').value);
+let whole = false; // true : la chanson complète (le MP3)
+const isFile = () => whole || $('inst').value === 'stem';
 const useOrig = () => isFile() && orig;
 let curAudio = null, curPiano = null;
 const player = blob => { const a = new Audio(URL.createObjectURL(blob)); a.preservesPitch = true; return a; };
 let full = null, stem = null;
 function attach(file, piano) {
   curAudio = file; curPiano = piano || null;
-  full = player(file); stem = piano ? player(piano) : null;
-  $('inst').value = piano ? 'stem' : 'mp3';
-  orig = piano ? stem : full;
+  full = player(file); stem = piano ? player(piano) : null; orig = full; whole = true;
+  if (stem) $('inst').value = 'stem';
 }
-$('inst').add(new Option('Mon MP3 original', 'mp3'), 0);
-$('inst').add(new Option('Piano isolé de mon MP3', 'stem'), 1);
+$('inst').add(new Option('Piano d’origine (du MP3)', 'stem'), 0);
 $('origInput').onchange = ev => {
   const file = ev.target.files[0];
   if (file) { silence(); restart(); attach(file); $('libBox').close(); say('MP3 joint : appuie sur Écouter.'); }
@@ -510,7 +511,7 @@ async function loadMidi(buffer, name) {
     .filter(n => n.midi >= 21 && n.midi <= 108).sort((a, b) => a.start - b.start);
   if (!found.length) throw new Error('aucune note dans ce fichier');
   const exact = found.map(n => [n.midi, +n.start.toFixed(3), +n.len.toFixed(3), n.vel, +n.len.toFixed(3)]);
-  silence(); orig = null; if ($('inst').value === 'mp3') $('inst').value = 'grand/concert';
+  silence(); orig = null; whole = false;
   await show(toXml(found).replace('?>', '?><!--jeu:' + JSON.stringify(exact) + '-->'), name);
   say(`${title} : ${found.length} notes importées.`);
 }
@@ -521,7 +522,7 @@ $('play').onclick = async () => {
   if (navigator.audioSession) navigator.audioSession.type = 'playback';
   freshAudio(); reset();
   if (isFile()) {
-    orig = $('inst').value === 'stem' ? stem : full;
+    orig = whole ? full : stem;
     if (!orig) return say('Joins d’abord le MP3 dans ♫ Morceaux.');
     now = part[0] * length; orig.currentTime = now / 1000; orig.playbackRate = speed();
     run = 'listen'; $('play').textContent = 'Arrêter'; orig.play(); return say(title);
@@ -619,17 +620,25 @@ function list() {
   }));
   if (!Object.keys(all).length) $('list').textContent = 'Aucune partition enregistrée.';
 }
-const marks = () => document.querySelectorAll('[data-audio]').forEach(b => b.classList.toggle('on', $('inst').value === b.dataset.audio));
+const marks = () => document.querySelectorAll('[data-audio]').forEach(b => b.classList.toggle('on', (b.dataset.audio === 'mp3') === whole));
 $('settings').onclick = () => { marks(); $('setBox').showModal(); };
-$('inst').addEventListener('change', marks);
-// Passer du piano seul à la chanson complète, même pendant l'écoute
+// Toujours une seule source : la chanson complète, ou le piano choisi
+async function source(song) {
+  whole = song;
+  if (!whole && $('inst').value === 'stem' && !stem) $('inst').value = 'grand/concert';
+  marks(); orig?.pause(); silence();
+  if (run !== 'listen') return;
+  if (isFile()) {
+    orig = whole ? full : stem; orig.currentTime = now / 1000; orig.playbackRate = speed(); if (!paused) orig.play();
+  } else {
+    await Promise.allSettled([...new Set(notes.map(n => n.pitch))].map(load));
+    notes.forEach(n => { if (!n.end && n.t >= now) n.hit = null; });
+  }
+}
+$('inst').addEventListener('change', () => source(false));
 document.querySelectorAll('[data-audio]').forEach(b => b.onclick = () => {
-  const wanted = b.dataset.audio === 'stem' ? stem : full;
-  if (!wanted) return say(full ? 'Ce morceau n’a pas de piano isolé.' : 'Ce morceau n’a pas de MP3.');
-  const listening = run === 'listen';
-  orig?.pause(); silence();
-  orig = wanted; $('inst').value = b.dataset.audio; marks();
-  if (listening) { orig.currentTime = now / 1000; orig.playbackRate = speed(); if (!paused) orig.play(); }
+  if (b.dataset.audio === 'mp3' && !full) return say('Ce morceau n’a pas de MP3.');
+  source(b.dataset.audio === 'mp3');
 });
 $('library').onclick = () => { list(); $('libBox').showModal(); };
 
@@ -885,7 +894,7 @@ async function pick(id) {
       if (!found.length) throw new Error('aucune note détectée');
       silence(); await show(toXml(found).replace('?>', '?><!--jeu:' + JSON.stringify(found.map(n => [n.midi, +n.start.toFixed(3), +n.len.toFixed(3), 80, +n.len.toFixed(3)])) + '-->'), name);
     }
-    attach(file, piano);
+    attach(file, full ? piano : file);
   } catch (e) { say('Erreur : ' + e.message); }
   input.value = ''; busy = false;
 }
