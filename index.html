@@ -36,20 +36,24 @@
   body.sky #keyboard { border-color:#5ff3ff; }
   dialog .row { margin:0 0 14px; } dialog input[type=range] { width:180px; margin:0; } dialog input[type=checkbox] { width:auto; margin:0 8px 0 0; } dialog select { width:auto; max-width:100%; margin:0; }
   #saveBox select { width:100%; }
+  .transport { flex-wrap:nowrap; } #bar { flex:1; min-width:80px; } #time, #total { font-size:13px; }
   summary { padding:10px 0; font-weight:700; }
 </style>
 </head>
 <body>
 <div class="row">
   <button id="library">♫ Morceaux</button>
+  <button id="rec">● Enregistrer</button><button id="recPause" hidden></button>
+  <span id="midiStatus" class="ko">Aucun clavier détecté</span>
+  <button id="view">Mode Tuiles</button>
   <button id="settings">⚙ Réglages</button>
+</div>
+<div class="row transport">
   <button id="start" class="main">Démarrer</button>
   <button id="play">Écouter</button>
   <button id="pause">Pause</button>
-  <button id="rec">● Enregistrer mon jeu</button>
-  <button id="recPause" hidden>❚❚ Pause enregistrement</button>
-  <span id="midiStatus" class="ko">Aucun clavier détecté</span>
-  <button id="view">Mode Tuiles</button>
+  <span id="time">0:00</span><input type="range" id="bar" min="0" max="1000" value="0"><span id="total">0:00</span>
+  <button id="partBtn">✂ Tout le morceau</button>
 </div>
 <div id="status">Choisis un morceau.</div>
 <div id="scoreWrap"><div id="score"></div></div>
@@ -68,13 +72,22 @@
   <button id="save">Enregistrer l’actuel</button>
   <label class="btn main" for="midiInput">Importer un MIDI</label><input type="file" id="midiInput" accept=".mid,.midi">
   <label class="btn" for="origInput">Joindre le MP3 original</label><input type="file" id="origInput" accept=".mp3,.m4a,.wav">
-  <button id="pdf">Créer un PDF</button></div>
+  <button id="pdf">Créer un PDF</button>
+  <button id="fix">Retirer les fausses notes</button></div>
   <div class="row">Détail des MP3 <select id="detail"><option value="1">Simple</option><option value="2" selected>Normal</option><option value="3">Tout</option></select></div>
+  <div class="row"><label><input type="checkbox" id="stem"> Chanson complète : garder aussi le piano isolé</label></div>
   <details><summary>Réglage des chansons (une seule fois)</summary>
   <p>Colle ta clé gratuite MVSEP (compte sur mvsep.com, page « user-api »). Tes chansons sont envoyées à ce service.</p>
   <input type="text" id="token" placeholder="Clé MVSEP" autocapitalize="off" autocorrect="off">
   <input type="text" id="relay" placeholder="Adresse du relais (https://….workers.dev)" autocapitalize="off" autocorrect="off"></details>
   <div id="list"></div><form method="dialog"><button>Fermer</button></form>
+</dialog>
+<dialog id="partBox">
+  <div class="row"><button data-part="0,1">Tout</button><button data-part="0,0.33">Début</button><button data-part="0.33,0.66">Milieu</button><button data-part="0.66,1">Fin</button></div>
+  <label>De <span id="fromText"></span><input type="range" id="from" min="0" max="100" value="0"></label>
+  <label>À <span id="toText"></span><input type="range" id="to" min="0" max="100" value="100"></label>
+  <div class="row"><label><input type="checkbox" id="loop"> Répéter en boucle</label></div>
+  <form method="dialog"><button class="main">OK</button></form>
 </dialog>
 <dialog id="setBox">
   <div class="row"><button data-hand="2">Gauche</button><button data-hand="0" class="on">Deux mains</button><button data-hand="1">Droite</button></div>
@@ -157,7 +170,10 @@ async function show(xml, name) {
     });
     $('speed').value = 100; $('speedText').textContent = '100 %';
   }
+  curAudio = curPiano = full = stem = orig = null; if (isFile()) $('inst').value = 'grand/concert';
   xmlNow = xml; title = name; pdfFile = null; $('pdf').textContent = 'Créer un PDF'; restart(); layout();
+  length = song.reduce((m, n) => Math.max(m, n.t + n.dur), 0); part = [0, 1]; setPart(0, 1);
+  $('total').textContent = clock(length);
   if (!song.length) { say('Partition vide : aucune note à afficher.'); return false; }
   return true;
 }
@@ -174,12 +190,13 @@ function paint(n, cls) {
   el.classList.remove('expected', 'done', 'wrong', 'playing');
   if (cls) el.classList.add(cls);
 }
-let paused = false;
+let paused = false, part = [0, 1], length = 0, dragging = false;
+const clock = ms => `${Math.floor(Math.max(0, ms) / 60000)}:${String(Math.floor(Math.max(0, ms) / 1000) % 60).padStart(2, '0')}`;
 function reset() {
   paused = false; $('pause').textContent = 'Pause';
   run = null; score = streak = errors = held = 0;
   song.forEach(n => paint(n, ''));
-  notes = song.filter(n => !hand || n.hand === hand);
+  notes = song.filter(n => (!hand || n.hand === hand) && n.t >= part[0] * length && (part[1] === 1 || n.t < part[1] * length));
   notes.forEach(n => Object.assign(n, { hit: null, miss: false, end: false, released: false, seen: false, from: null, to: 0 }));
   Object.keys(holding).forEach(k => delete holding[k]);
   now = (notes[0]?.t || 0) - 2000;
@@ -195,6 +212,8 @@ function restart() {
 function finish() {
   const good = notes.filter(n => n.hit !== null).length, rate = good / notes.length;
   if (run !== 'listen') say(`Fini ! ${'★'.repeat(rate > 0.95 ? 3 : rate > 0.75 ? 2 : 1)}  ${good}/${notes.length} notes, ${held} bien tenues, ${errors} fausses, ${score} points`);
+  if (run !== 'listen' && $('loop').checked) setTimeout(() => $('start').click(), 2000);
+  if (run === 'listen') orig?.pause();
   run = null; $('play').textContent = 'Écouter';
   if ($('mode').value === 'flow') $('start').textContent = 'Démarrer';
 }
@@ -228,6 +247,8 @@ function tick(time) {
   }
   const due = new Set(notes.filter(n => run && !n.end && n.hit === null && n.t <= now + 60).map(n => n.pitch));
   for (const p in keys) keys[p].classList.toggle('next', due.has(+p));
+  if (!dragging) $('bar').value = length ? now / length * 1000 : 0;
+  $('time').textContent = clock(dragging ? $('bar').value / 1000 * length : now);
   draw();
   requestAnimationFrame(tick);
 }
@@ -369,7 +390,7 @@ for (const [bank, label] of [['FluidR3_GM', 'Série A'], ['MusyngKite', 'Série 
 }
 $('inst').value = 'grand/concert';
 async function sound(n, live) {
-  if ($('inst').value === 'mp3') return;
+  if (isFile()) return;
   const src = audio.createBufferSource(), gain = audio.createGain();
   const found = await load(n.pitch);
   src.buffer = found.buffer; src.playbackRate.value = found.rate;
@@ -415,7 +436,7 @@ function stopNote(p) {
   }
 }
 function startNote(p, vel) {
-  if (!liveOn || $('inst').value === 'mp3') return;
+  if (!liveOn || isFile()) return;
   stopNote(p); waiting.delete(p);
   const n = voices[p] = { pitch: p, vol: vel / 90, voices: [] };
   sound(n, true).catch(() => say('Son indisponible : vérifie la connexion.'));
@@ -436,12 +457,19 @@ $('live').onclick = () => {
 };
 // Le MP3 original, à écouter avec les tuiles
 let orig = null;
-const useOrig = () => $('inst').value === 'mp3' && orig;
-function attach(file) {
-  orig = new Audio(URL.createObjectURL(file)); orig.preservesPitch = true;
-  $('inst').value = 'mp3';
+const isFile = () => ['mp3', 'stem'].includes($('inst').value);
+const useOrig = () => isFile() && orig;
+let curAudio = null, curPiano = null;
+const player = blob => { const a = new Audio(URL.createObjectURL(blob)); a.preservesPitch = true; return a; };
+let full = null, stem = null;
+function attach(file, piano) {
+  curAudio = file; curPiano = piano || null;
+  full = player(file); stem = piano ? player(piano) : null;
+  $('inst').value = piano ? 'stem' : 'mp3';
+  orig = piano ? stem : full;
 }
 $('inst').add(new Option('Mon MP3 original', 'mp3'), 0);
+$('inst').add(new Option('Piano isolé de mon MP3', 'stem'), 1);
 $('origInput').onchange = ev => {
   const file = ev.target.files[0];
   if (file) { silence(); restart(); attach(file); $('libBox').close(); say('MP3 joint : appuie sur Écouter.'); }
@@ -481,9 +509,10 @@ $('play').onclick = async () => {
   if (!song.length) return say('Ouvre d’abord un morceau.');
   if (navigator.audioSession) navigator.audioSession.type = 'playback';
   freshAudio(); reset();
-  if ($('inst').value === 'mp3') {
+  if (isFile()) {
+    orig = $('inst').value === 'stem' ? stem : full;
     if (!orig) return say('Joins d’abord le MP3 dans ♫ Morceaux.');
-    orig.currentTime = 0; orig.playbackRate = speed(); now = 0;
+    now = part[0] * length; orig.currentTime = now / 1000; orig.playbackRate = speed();
     run = 'listen'; $('play').textContent = 'Arrêter'; orig.play(); return say(title);
   }
   say('Chargement du son…');
@@ -501,18 +530,51 @@ document.querySelectorAll('[data-hand]').forEach(b => b.onclick = () => {
   document.querySelectorAll('[data-hand]').forEach(x => x.classList.toggle('on', x === b));
   silence(); restart();
 });
+function setPart(a, b) {
+  part = [a, Math.max(b, a + 0.02)];
+  $('from').value = a * 100; $('to').value = part[1] * 100;
+  $('fromText').textContent = clock(a * length); $('toText').textContent = clock(part[1] * length);
+  $('partBtn').textContent = a === 0 && part[1] >= 1 ? '✂ Tout le morceau' : `✂ ${clock(a * length)} – ${clock(part[1] * length)}`;
+  silence(); restart();
+}
+$('partBtn').onclick = () => $('partBox').showModal();
+$('from').oninput = () => setPart($('from').value / 100, part[1]);
+$('to').oninput = () => setPart(part[0], $('to').value / 100);
+document.querySelectorAll('[data-part]').forEach(b => b.onclick = () => setPart(...b.dataset.part.split(',').map(Number)));
+// Glisser la barre : on reprend à cet endroit
+$('bar').oninput = () => { dragging = true; };
+$('bar').onchange = () => {
+  dragging = false;
+  const at = $('bar').value / 1000 * length, mode = run;
+  reset(); notes = notes.filter(n => n.t >= at); now = at - (mode === 'listen' ? 0 : 1500);
+  if (!notes.length) return;
+  run = mode || ($('mode').value === 'step' ? 'step' : null);
+  if (mode === 'listen') { $('play').textContent = 'Arrêter'; if (useOrig()) { orig.currentTime = at / 1000; orig.play(); } }
+  else silence();
+};
 $('view').onclick = () => { $('view').textContent = document.body.classList.toggle('game') ? 'Mode Partition' : 'Mode Tuiles'; };
 
 // ---------- Bibliothèque avec dossiers ----------
-function library() {
-  let all = {};
-  try { all = JSON.parse(localStorage.getItem('partitions')) || {}; } catch {}
-  for (const n in all) if (typeof all[n] === 'string') all[n] = { folder: 'Sans dossier', xml: all[n] };
-  return all;
-}
+let saved = {};
+const database = new Promise((ok, ko) => {
+  const r = indexedDB.open('piano', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('kv');
+  r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error);
+});
+database.then(db => {
+  const get = db.transaction('kv').objectStore('kv').get('lib');
+  get.onsuccess = () => {
+    if (get.result) return saved = get.result;
+    try { saved = JSON.parse(localStorage.getItem('partitions')) || {}; } catch {}
+    for (const n in saved) if (typeof saved[n] === 'string') saved[n] = { folder: 'Sans dossier', xml: saved[n] };
+  };
+});
+const library = () => ({ ...saved });
 function store(all) {
-  try { localStorage.setItem('partitions', JSON.stringify(all)); return true; }
-  catch { say('Enregistrement impossible : mémoire pleine ou bloquée.'); }
+  saved = all;
+  const fail = () => say('Enregistrement impossible : mémoire pleine ou bloquée.');
+  database.then(db => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(all, 'lib'); t.onabort = fail; }).catch(fail);
+  return true;
 }
 const folders = () => [...new Set(Object.values(library()).map(x => x.folder))].sort();
 $('save').onclick = () => {
@@ -524,7 +586,7 @@ $('save').onclick = () => {
 $('saveBox').onclose = () => {
   if ($('saveBox').returnValue !== 'ok') return;
   const all = library(), name = $('name').value.trim() || title;
-  all[name] = { folder: $('newFolder').value.trim() || $('folder').value, xml: xmlNow };
+  all[name] = { folder: $('newFolder').value.trim() || $('folder').value, xml: xmlNow, audio: curAudio, piano: curPiano };
   if (store(all)) { title = name; say(`${name} : enregistré.`); }
 };
 function list() {
@@ -535,7 +597,7 @@ function list() {
     for (const name of Object.keys(all).filter(n => all[n].folder === f).sort()) {
       const row = document.createElement('div'), open = document.createElement('button'), del = document.createElement('button');
       row.className = 'item'; open.textContent = name; del.textContent = 'Supprimer';
-      open.onclick = () => { $('libBox').close(); silence(); show(all[name].xml, name); };
+      open.onclick = async () => { $('libBox').close(); silence(); await show(all[name].xml, name); if (all[name].audio) attach(all[name].audio, all[name].piano); };
       del.onclick = () => {
         if (del.textContent !== 'Sûr ?') { del.textContent = 'Sûr ?'; return; }
         delete all[name]; store(all); list();
@@ -557,12 +619,12 @@ const recTime = () => (rec.pausedAt || performance.now() / 1000) - rec.skipped;
 $('recPause').onclick = () => {
   if (rec.pausedAt) {
     rec.skipped += performance.now() / 1000 - rec.pausedAt; rec.pausedAt = 0;
-    $('recPause').textContent = '❚❚ Pause enregistrement'; say('Enregistrement en cours…');
+    $('recPause').textContent = '❚❚'; say('Enregistrement en cours…');
   } else {
     Object.keys(rec.open).forEach(n => record(false, +n));
     rec.pedal.push([recTime(), false]);
     rec.pausedAt = performance.now() / 1000;
-    $('recPause').textContent = '▶ Reprendre'; say('En pause : ce que tu joues n’est pas enregistré.');
+    $('recPause').textContent = '▶'; say('En pause : ce que tu joues n’est pas enregistré.');
   }
 };
 function record(on, note, vel) {
@@ -574,8 +636,8 @@ function record(on, note, vel) {
 $('rec').onclick = async () => {
   if (!rec) {
     silence(); reset(); rec = { notes: [], open: {}, pedal: [], skipped: 0, pausedAt: 0 };
-    $('recPause').hidden = false; $('recPause').textContent = '❚❚ Pause enregistrement';
-    $('rec').textContent = '■ Terminer et garder';
+    $('recPause').hidden = false; $('recPause').textContent = '❚❚';
+    $('rec').textContent = '■ Terminer';
     return say('Joue ton morceau, puis arrête.');
   }
   Object.keys(rec.open).forEach(n => record(false, +n));
@@ -588,7 +650,7 @@ $('rec').onclick = async () => {
     const up = before?.[1] ? pedals.find(x => x[0] > off && !x[1]) : null;
     n.ring = (up ? up[0] : off) - n.start;
   }
-  $('rec').textContent = '● Enregistrer mon jeu';
+  $('rec').textContent = '● Enregistrer';
   if (!found.length) return say('Aucune note enregistrée : vérifie le clavier.');
   const first = found[0].start;
   found.forEach(n => n.start -= first);
@@ -632,6 +694,19 @@ $('pdf').onclick = async () => {
     pdfFile = new File([doc.output('blob')], `${title}.pdf`, { type: 'application/pdf' }); pdfFor = xmlNow;
     $('pdf').textContent = 'Partager le PDF';
   } catch (e) { $('pdf').textContent = 'PDF impossible'; say('Erreur PDF : ' + e.message); }
+};
+$('fix').onclick = async () => {
+  const data = xmlNow.match(/<!--jeu:(.*?)-->/);
+  if (!data) return say('Ouvre d’abord un de tes enregistrements.');
+  const all = JSON.parse(data[1]).map(([midi, start, len, vel, ring]) => ({ midi, start, len, vel, ring }));
+  // Fausse note probable : touche effleurée, ou voisine accrochée en même temps qu'une autre
+  const good = all.filter(n => n.len >= 0.07 && n.vel >= 20 && !all.some(b => b !== n && Math.abs(b.midi - n.midi) <= 2
+    && Math.abs(b.start - n.start) < 0.08 && n.len < b.len * 0.6 && n.vel < b.vel));
+  if (good.length === all.length) return say('Aucune fausse note évidente trouvée.');
+  const name = title + ' (sans fausses notes)', folder = 'Mes enregistrements';
+  $('libBox').close();
+  const xml = toXml(good).replace('?>', '?><!--jeu:' + JSON.stringify(good.map(n => [n.midi, n.start, n.len, n.vel, n.ring])) + '-->');
+  if (await show(xml, name)) { store({ ...library(), [name]: { folder, xml } }); say(`${all.length - good.length} note(s) retirée(s). L’original est conservé.`); }
 };
 function onMidi({ data: [status, note, vel] }) {
   const type = status & 0xF0;
@@ -743,24 +818,23 @@ async function api(url, options) {
 const relay = () => $('relay').value.trim().replace(/\/+$/, '');
 try { $('relay').value = localStorage.getItem('relais') || ''; } catch {}
 $('relay').oninput = () => { try { localStorage.setItem('relais', relay()); } catch {} };
-async function transkun(file, song) {
+async function job(file, type, option, wanted, label) {
   const form = new FormData();
-  form.append('api_token', $('token').value.trim());
-  form.append('audiofile', file);
-  form.append('sep_type', '113'); form.append('add_opt1', song ? '1' : '0');
-  form.append('is_demo', '0');
-  say('Envoi à MVSEP…');
+  form.append('api_token', $('token').value.trim()); form.append('audiofile', file);
+  form.append('sep_type', type); form.append('add_opt1', option);
+  form.append('output_format', '0'); form.append('is_demo', '0');
+  say(`${label} : envoi à MVSEP…`);
   const { data } = await api(relay() + '/api/separation/create', { method: 'POST', body: form });
   for (let i = 0; i < 360; i++) {
     await pause(5000);
     const j = await api(relay() + '/api/separation/get?hash=' + data.hash);
-    if (j.status === 'failed') throw new Error('la transcription a échoué');
-    if (j.status !== 'done') { say(`Transkun travaille (${Math.floor((i + 1) / 12)} min), garde cette page ouverte…`); continue; }
+    if (j.status === 'failed') throw new Error(label + ' a échoué');
+    if (j.status !== 'done') { say(`${label} en cours (${Math.floor((i + 1) / 12)} min), garde cette page ouverte…`); continue; }
     const address = f => String(f.url || f.link || '').replace(/\\\//g, '/');
-    const found = j.data.files.find(f => /\.midi?($|\?)/i.test(`${address(f)} ${f.download || ''}`)) || j.data.files[0];
+    const found = j.data.files.find(f => wanted.test(`${f.type || ''} ${f.download || ''} ${address(f)}`)) || j.data.files[0];
     const r = await fetch(relay() + '/file?url=' + encodeURIComponent(address(found)));
-    if (!r.ok) throw new Error((await r.json().catch(() => null))?.data?.message || 'fichier MIDI introuvable');
-    return r.arrayBuffer();
+    if (!r.ok) throw new Error((await r.json().catch(() => null))?.data?.message || 'fichier introuvable');
+    return r.blob();
   }
   throw new Error('la file d’attente est trop longue, réessaie plus tard');
 }
@@ -776,14 +850,19 @@ async function pick(id) {
   busy = true; $('libBox').close();
   try {
     const name = file.name.replace(/\.[^.]+$/, '');
-    if (online) await loadMidi(await transkun(file, full), name);
+    let piano = null;
+    if (online) {
+      const midi = await job(file, '113', full ? '1' : '0', /\.midi?/i, 'Transcription');
+      if (full && $('stem').checked) piano = await job(file, '29', '5', /piano(?!.*other)/i, 'Isolation du piano').catch(e => (say(e.message), null));
+      await loadMidi(await midi.arrayBuffer(), name);
+    }
     else {
       say('Lecture du fichier…');
       const found = clean(await transcribe(file), +$('detail').value);
       if (!found.length) throw new Error('aucune note détectée');
       silence(); await show(toXml(found).replace('?>', '?><!--jeu:' + JSON.stringify(found.map(n => [n.midi, +n.start.toFixed(3), +n.len.toFixed(3), 80, +n.len.toFixed(3)])) + '-->'), name);
     }
-    attach(file);
+    attach(file, piano);
   } catch (e) { say('Erreur : ' + e.message); }
   input.value = ''; busy = false;
 }
